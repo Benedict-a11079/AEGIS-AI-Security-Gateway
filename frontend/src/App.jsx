@@ -1,0 +1,819 @@
+
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  Activity,
+  AlertTriangle,
+  Bell,
+  CheckCircle2,
+  ChevronRight,
+  ChevronLeft,
+  Clock3,
+  Eye,
+  Filter,
+  Fingerprint,
+  LayoutDashboard,
+  LockKeyhole,
+  Menu,
+  RefreshCw,
+  Search,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  Terminal,
+  XCircle,
+  Zap,
+  X,
+} from 'lucide-react'
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  Pie,
+  PieChart,
+  Cell,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
+import './App.css'
+
+const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+
+async function fetchJSON(path) {
+  const response = await fetch(`${API_BASE}${path}`)
+  if (!response.ok) {
+    throw new Error(`${path} returned HTTP ${response.status}`)
+  }
+  return response.json()
+}
+
+function formatTime(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? value
+    : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+function formatDate(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? value
+    : date.toLocaleString()
+}
+
+function MetricCard({ title, value, subtitle, icon: Icon, tone = 'blue', trend }) {
+  return (
+    <article className="metric-card">
+      <div className="metric-top">
+        <span className={`metric-icon ${tone}`}><Icon size={19} /></span>
+        <span className="metric-label">{title}</span>
+        {trend && <span className="metric-trend">{trend}</span>}
+      </div>
+      <div className="metric-value">{value ?? 0}</div>
+      <div className="metric-subtitle">{subtitle}</div>
+    </article>
+  )
+}
+
+function RiskBadge({ level }) {
+  const risk = (level || 'LOW').toUpperCase()
+  return <span className={`risk-badge ${risk.toLowerCase()}`}>{risk}</span>
+}
+
+function DecisionBadge({ decision }) {
+  const allowed = decision === 'ALLOW'
+  return (
+    <span className={`decision-badge ${allowed ? 'allowed' : 'blocked'}`}>
+      {allowed ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
+      {decision || 'UNKNOWN'}
+    </span>
+  )
+}
+
+function EmptyState({ icon: Icon = Activity, title, message }) {
+  return (
+    <div className="empty-state">
+      <Icon size={28} />
+      <strong>{title}</strong>
+      <span>{message}</span>
+    </div>
+  )
+}
+
+function App() {
+ const [overview, setOverview] = useState(null)
+  const [incidents, setIncidents] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState('')
+  const [lastUpdated, setLastUpdated] = useState(null)
+  const [filter, setFilter] = useState('ALL')
+  const [selectedIncident, setSelectedIncident] = useState(null)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [activity, setActivity] = useState([])
+  const [audit, setAudit] = useState(null)
+
+const [auditLoading, setAuditLoading] = useState(false)
+  const [auditEvents, setAuditEvents] = useState([])
+  const [auditSearch, setAuditSearch] = useState('')
+  const [appliedAuditSearch, setAppliedAuditSearch] = useState('')
+  const [auditDecision, setAuditDecision] = useState('ALL')
+  const [auditPage, setAuditPage] = useState(1)
+  const [auditTotal, setAuditTotal] = useState(0)
+  const [auditTotalPages, setAuditTotalPages] = useState(0)
+  const [auditEventsLoading, setAuditEventsLoading] = useState(false)
+  const [selectedAuditEvent, setSelectedAuditEvent] = useState(null)
+
+const verifyAudit = useCallback(async () => {
+  setAuditLoading(true)
+
+  try {
+    const result = await fetchJSON('/api/v1/audit/verify')
+    setAudit(result)
+  } catch (err) {
+    setAudit({
+      valid: null,
+      reason: 'Unable to connect to the audit verification API.',
+    })
+  } finally {
+    setAuditLoading(false)
+  }
+}, [])
+
+  const loadAuditEvents = useCallback(async () => {
+    setAuditEventsLoading(true)
+    try {
+      const params = new URLSearchParams({ page: String(auditPage), page_size: '10' })
+      if (appliedAuditSearch.trim()) params.set('search', appliedAuditSearch.trim())
+      if (auditDecision !== 'ALL') params.set('decision', auditDecision)
+      const result = await fetchJSON(`/api/v1/audit/events?${params.toString()}`)
+      setAuditEvents(result.events || [])
+      setAuditTotal(result.total || 0)
+      setAuditTotalPages(result.total_pages || 0)
+    } catch (err) {
+      console.error('Audit events loading failed:', err)
+      setAuditEvents([])
+      setAuditTotal(0)
+      setAuditTotalPages(0)
+    } finally {
+      setAuditEventsLoading(false)
+    }
+  }, [auditPage, appliedAuditSearch, auditDecision])
+
+  const loadDashboard = useCallback(async (background = false) => {
+    if (background) setRefreshing(true)
+    else setLoading(true)
+
+    try {
+      const [overviewData, activityData, incidentData] = await Promise.all([
+        fetchJSON('/api/v1/dashboard/overview'),
+        fetchJSON('/api/v1/dashboard/activity?limit=100'),
+        fetchJSON('/api/v1/dashboard/incidents'),
+      ])
+
+      setOverview(overviewData)
+      setActivity(activityData.events || [])
+      setIncidents(incidentData.incidents || [])
+      setLastUpdated(new Date())
+      setError('')
+    } catch (err) {
+      setError(
+        'Cannot connect to the AEGIS API. Check that your FastAPI server is running at ' +
+        API_BASE
+      )
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }, [])
+
+  useEffect(() => {
+  loadDashboard()
+  verifyAudit()
+
+  const timer = window.setInterval(() => loadDashboard(true), 5000)
+
+  return () => window.clearInterval(timer)
+}, [loadDashboard, verifyAudit])
+
+  useEffect(() => {
+    loadAuditEvents()
+  }, [loadAuditEvents])
+
+  const summary = overview?.security_activity || {}
+  const decisions = summary.decisions || {}
+  const risks = summary.risk_levels || {}
+  const totalEvents = summary.total_events || 0
+  const allowed = decisions.ALLOW || 0
+  const blocked = decisions.BLOCK || 0
+  const critical = overview?.critical_incidents || 0
+
+  const riskData = [
+    { name: 'LOW', value: risks.LOW || 0, color: '#22c58b' },
+    { name: 'HIGH', value: risks.HIGH || 0, color: '#f5a524' },
+    { name: 'CRITICAL', value: risks.CRITICAL || 0, color: '#f05268' },
+  ]
+
+  const filteredActivity = useMemo(() => {
+    if (filter === 'ALL') return activity
+    return activity.filter((event) => event.decision === filter)
+  }, [activity, filter])
+
+  const chartData = useMemo(() => {
+    const chronological = [...activity].reverse()
+    return chronological.map((event, index) => ({
+      event: index + 1,
+      allowed: event.decision === 'ALLOW' ? 1 : 0,
+      blocked: event.decision === 'BLOCK' ? 1 : 0,
+    }))
+  }, [activity])
+
+  const selected = selectedIncident
+    ? incidents.find((item) => item.incident_id === selectedIncident) || null
+    : null
+
+  return (
+    <div className="app-shell">
+      <aside className={`sidebar ${sidebarOpen ? 'sidebar-open' : ''}`}>
+        <div className="brand">
+          <div className="brand-mark"><Shield size={23} /></div>
+          <div>
+            <div className="brand-name">AEGIS<span>.</span></div>
+            <div className="brand-subtitle">AI SECURITY PLATFORM</div>
+          </div>
+          <button className="mobile-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu">
+            <X size={19} />
+          </button>
+        </div>
+
+        <div className="side-section-label">WORKSPACE</div>
+        <nav className="side-nav">
+          <a className="nav-link active" href="#overview" onClick={() => setSidebarOpen(false)}>
+            <LayoutDashboard size={18} /> Overview
+          </a>
+          <a className="nav-link" href="#activity" onClick={() => setSidebarOpen(false)}>
+            <Activity size={18} /> Activity Monitor
+          </a>
+          <a className="nav-link" href="#incidents" onClick={() => setSidebarOpen(false)}>
+            <ShieldAlert size={18} /> Incidents
+            {critical > 0 && <span className="nav-count">{critical}</span>}
+          </a>
+          <a className="nav-link" href="#analytics" onClick={() => setSidebarOpen(false)}>
+            <Fingerprint size={18} /> Risk Analytics
+          </a>
+          <a className="nav-link" href="#audit-explorer" onClick={() => setSidebarOpen(false)}>
+            <Fingerprint size={18} /> Audit Explorer
+          </a>
+        </nav>
+
+        <div className="side-section-label">SYSTEM</div>
+        <div className="system-status">
+          <span className="status-dot" />
+          <div>
+            <strong>Gateway monitoring</strong>
+            <small>Polling every 5 seconds</small>
+          </div>
+        </div>
+
+        <div className="sidebar-bottom">
+          <div className="sidebar-user-icon"><LockKeyhole size={17} /></div>
+          <div>
+            <strong>AEGIS DEFENSE</strong>
+            <small>Security operations</small>
+          </div>
+          <span className="version-tag">M4</span>
+        </div>
+      </aside>
+
+      {sidebarOpen && <button className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} aria-label="Close navigation" />}
+
+      <main className="main-area">
+        <header className="topbar">
+          <div className="topbar-left">
+            <button className="menu-button" onClick={() => setSidebarOpen(true)} aria-label="Open menu">
+              <Menu size={21} />
+            </button>
+            <div>
+              <div className="breadcrumb">AEGIS <ChevronRight size={13} /> SECURITY CENTER</div>
+              <div className="page-heading">Security Operations Center</div>
+            </div>
+          </div>
+          <div className="topbar-right">
+            <div className="live-indicator"><span className="status-dot" /> LIVE MONITORING</div>
+            <button className={`refresh-button ${refreshing ? 'spinning' : ''}`} onClick={() => loadDashboard(true)} title="Refresh dashboard">
+              <RefreshCw size={17} />
+              <span>Refresh</span>
+            </button>
+            <button className="notification-button" title="Security notifications">
+              <Bell size={18} />
+              {critical > 0 && <i />}
+            </button>
+          </div>
+        </header>
+
+        <div className="page-content" id="overview">
+          {error && (
+            <div className="error-banner">
+              <AlertTriangle size={18} />
+              <span>{error}</span>
+              <button onClick={() => loadDashboard(true)}>Retry</button>
+            </div>
+          )}
+
+          <section className="welcome-row">
+            <div>
+              <div className="eyebrow"><span className="eyebrow-line" /> THREAT DEFENSE OVERVIEW</div>
+              <h1>Security at a glance<span>.</span></h1>
+              <p>Monitor AI agent activity, detect threats, and investigate security incidents.</p>
+            </div>
+            <div className="updated-label">
+              <Clock3 size={14} />
+              {lastUpdated ? `Updated ${formatTime(lastUpdated)}` : 'Waiting for data'}
+            </div>
+          </section>
+
+          <section className="metrics-grid">
+            <MetricCard title="Total events" value={totalEvents} subtitle="Recorded tool calls" icon={Activity} tone="blue" />
+            <MetricCard title="Allowed actions" value={allowed} subtitle="Passed security policies" icon={ShieldCheck} tone="green" />
+            <MetricCard title="Blocked actions" value={blocked} subtitle="Denied by security gateway" icon={ShieldAlert} tone="red" />
+            <MetricCard title="Critical incidents" value={critical} subtitle={`${overview?.open_incidents || 0} open incidents`} icon={AlertTriangle} tone="orange" />
+          </section>
+          <section className="panel audit-panel">
+  <div className="panel-heading">
+    <div>
+      <div className="panel-kicker">FORENSIC SECURITY</div>
+      <h2>Audit Integrity Verification</h2>
+    </div>
+
+    <span className={`risk-badge ${
+      audit?.valid === true
+        ? 'low'
+        : audit?.valid === false
+          ? 'critical'
+          : 'high'
+    }`}>
+      {audit?.valid === true
+        ? 'VERIFIED'
+        : audit?.valid === false
+          ? 'TAMPERING DETECTED'
+          : 'NOT VERIFIED'}
+    </span>
+  </div>
+
+  <div className="audit-details">
+    <div>
+      <span>Integrity status</span>
+      <strong>
+        {audit?.valid === true
+          ? 'Hash chain valid'
+          : audit?.valid === false
+            ? 'Integrity check failed'
+            : audit?.valid === null
+              ? 'Verification unavailable'
+              : 'Checking...'}
+      </strong>
+    </div>
+
+    <div>
+      <span>Events verified</span>
+      <strong>{audit?.checked_events ?? '—'}</strong>
+    </div>
+
+    <div>
+      <span>Failed event ID</span>
+      <strong>{audit?.failed_event_id || 'None'}</strong>
+    </div>
+  </div>
+
+  <p className="audit-message">
+    {audit?.reason || 'Verifying audit hash chain...'}
+  </p>
+
+  <button
+    className="refresh-button"
+    onClick={verifyAudit}
+    disabled={auditLoading}
+  >
+    <RefreshCw size={15} className={auditLoading ? 'spinning' : ''} />
+    {auditLoading ? 'Verifying...' : 'Verify Now'}
+  </button>
+</section>
+          <section className="content-grid" id="analytics">
+            <article className="panel activity-chart-panel">
+              <div className="panel-heading">
+                <div>
+                  <div className="panel-kicker">SECURITY TELEMETRY</div>
+                  <h2>Gateway activity</h2>
+                </div>
+                <span className="panel-live"><span className="status-dot" /> LIVE</span>
+              </div>
+              <div className="chart-legend">
+                <span><i className="legend-dot green" /> Allowed</span>
+                <span><i className="legend-dot red" /> Blocked</span>
+              </div>
+              {chartData.length > 0 ? (
+                <div className="activity-chart">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={chartData}>
+                      <defs>
+                        <linearGradient id="allowedFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#22c58b" stopOpacity={0.24} />
+                          <stop offset="100%" stopColor="#22c58b" stopOpacity={0} />
+                        </linearGradient>
+                        <linearGradient id="blockedFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#f05268" stopOpacity={0.2} />
+                          <stop offset="100%" stopColor="#f05268" stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid stroke="#222b3a" strokeDasharray="3 5" vertical={false} />
+                      <XAxis dataKey="event" stroke="#758198" tickLine={false} axisLine={false} tick={{ fontSize: 11 }} />
+                      <YAxis stroke="#758198" tickLine={false} axisLine={false} allowDecimals={false} tick={{ fontSize: 11 }} />
+                      <Tooltip
+                        contentStyle={{ background: '#111927', border: '1px solid #2b3547', borderRadius: 9, color: '#edf2fa' }}
+                        labelFormatter={(value) => `Event ${value}`}
+                      />
+                      <Area type="monotone" dataKey="allowed" name="Allowed" stroke="#22c58b" fill="url(#allowedFill)" strokeWidth={2} />
+                      <Area type="monotone" dataKey="blocked" name="Blocked" stroke="#f05268" fill="url(#blockedFill)" strokeWidth={2} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <EmptyState title="No activity recorded" message="Tool-call events will appear here when the gateway receives requests." />
+              )}
+              <div className="chart-footnote"><Zap size={13} /> Based on the latest {activity.length} recorded events</div>
+            </article>
+
+            <article className="panel risk-panel">
+              <div className="panel-heading">
+                <div>
+                  <div className="panel-kicker">THREAT CLASSIFICATION</div>
+                  <h2>Risk distribution</h2>
+                </div>
+                <span className="small-muted">All events</span>
+              </div>
+              {totalEvents > 0 ? (
+                <>
+                  <div className="risk-chart-wrap">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie data={riskData} dataKey="value" nameKey="name" innerRadius={65} outerRadius={91} paddingAngle={4} stroke="none">
+                          {riskData.map((entry) => <Cell key={entry.name} fill={entry.color} />)}
+                        </Pie>
+                        <Tooltip
+                          contentStyle={{ background: '#111927', border: '1px solid #2b3547', borderRadius: 9, color: '#edf2fa' }}
+                        />
+                      </PieChart>
+                    </ResponsiveContainer>
+                    <div className="risk-center">
+                      <strong>{totalEvents}</strong>
+                      <span>EVENTS</span>
+                    </div>
+                  </div>
+                  <div className="risk-legend">
+                    {riskData.map((item) => (
+                      <div className="risk-legend-row" key={item.name}>
+                        <span><i style={{ background: item.color }} />{item.name}</span>
+                        <strong>{item.value}</strong>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <EmptyState icon={ShieldCheck} title="No risk data yet" message="Risk classifications will appear after tool calls." />
+              )}
+            </article>
+          </section>
+
+          <section className="panel incidents-panel" id="incidents">
+            <div className="panel-heading">
+              <div>
+                <div className="panel-kicker">THREAT RESPONSE</div>
+                <h2>Security incidents <span className="heading-count">{incidents.length}</span></h2>
+              </div>
+              <span className="small-muted">Correlated by task</span>
+            </div>
+            {incidents.length > 0 ? (
+              <div className="incident-list">
+                {incidents.map((incident) => (
+                  <button
+                    className={`incident-row ${selectedIncident === incident.incident_id ? 'selected' : ''}`}
+                    key={incident.incident_id}
+                    onClick={() => setSelectedIncident(
+                      selectedIncident === incident.incident_id ? null : incident.incident_id
+                    )}
+                  >
+                    <span className="incident-icon"><ShieldAlert size={18} /></span>
+                    <span className="incident-main">
+                      <strong>{incident.tools_involved?.join(' + ') || 'Security event'}</strong>
+                      <small>{incident.event_count} blocked events · {incident.actor}</small>
+                    </span>
+                    <span className="incident-time">{formatTime(incident.last_seen)}</span>
+                    <RiskBadge level={incident.risk_level} />
+                    <ChevronRight className="incident-chevron" size={17} />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <EmptyState icon={ShieldCheck} title="No correlated incidents" message="Blocked high-risk events will be grouped here for investigation." />
+            )}
+
+            {selected && (
+              <div className="incident-detail">
+                <div className="detail-heading">
+                  <div>
+                    <div className="panel-kicker">INCIDENT INVESTIGATION</div>
+                    <h3>Incident details</h3>
+                  </div>
+                  <RiskBadge level={selected.risk_level} />
+                </div>
+                <div className="detail-meta">
+                  <span>Incident ID</span><code>{selected.incident_id}</code>
+                  <span>Task ID</span><code>{selected.task_id}</code>
+                  <span>First seen</span><strong>{formatDate(selected.first_seen)}</strong>
+                  <span>Last seen</span><strong>{formatDate(selected.last_seen)}</strong>
+                  <span>Status</span><strong>{selected.status}</strong>
+                </div>
+                <h4>Event timeline</h4>
+                {(selected.events || []).map((event) => (
+                  <div className="timeline-event" key={event.trace_id}>
+                    <span className="timeline-marker" />
+                    <div>
+                      <strong>{event.tool_name}</strong>
+                      <small>{event.reason}</small>
+                      <small>{formatDate(event.timestamp)}</small>
+                    </div>
+                    <RiskBadge level={event.risk_level} />
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="panel audit-explorer-panel" id="audit-explorer">
+            <div className="panel-heading">
+              <div>
+                <div className="panel-kicker">FORENSIC INVESTIGATION</div>
+                <h2>Audit Event Explorer <span className="heading-count">{auditTotal}</span></h2>
+              </div>
+              <button className="refresh-button" onClick={loadAuditEvents} disabled={auditEventsLoading}>
+                <RefreshCw size={15} className={auditEventsLoading ? 'spinning' : ''} />
+                Refresh
+              </button>
+            </div>
+
+            <div className="audit-explorer-controls">
+              <form className="audit-search" onSubmit={(event) => {
+                event.preventDefault()
+                setAuditPage(1)
+                setAppliedAuditSearch(auditSearch)
+              }}>
+                <Search size={17} />
+                <input
+                  value={auditSearch}
+                  onChange={(event) => setAuditSearch(event.target.value)}
+                  placeholder="Search actor, action, reason, or event ID..."
+                  aria-label="Search audit events"
+                />
+                <button type="submit">Search</button>
+              </form>
+              <label className="audit-decision-filter">
+                <Filter size={16} />
+                <select value={auditDecision} onChange={(event) => {
+                  setAuditDecision(event.target.value)
+                  setAuditPage(1)
+                }} aria-label="Filter by decision">
+                  <option value="ALL">All decisions</option>
+                  <option value="ALLOW">Allowed</option>
+                  <option value="BLOCK">Blocked</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="table-wrap">
+              <table className="activity-table audit-events-table">
+                <thead>
+                  <tr>
+                    <th>EVENT ID</th>
+                    <th>ACTOR</th>
+                    <th>ACTION</th>
+                    <th>DECISION</th>
+                    <th>EVENT TIME</th>
+                    <th>DETAILS</th>
+                  </tr>
+                </thead>
+                <tbody>
+                 
+{auditEvents.map((event) => (
+  <Fragment key={event.id}>
+    <tr>
+      <td>
+        <code>{event.id.slice(0, 8)}...</code>
+      </td>
+      <td>{event.actor}</td>
+      <td>
+        <strong>{event.action}</strong>
+        <small className="reason-text">{event.event_type}</small>
+      </td>
+      <td>
+        <DecisionBadge decision={event.decision} />
+      </td>
+      <td className="timestamp-cell">
+        {formatDate(event.created_at)}
+      </td>
+      <td>
+        <button
+          className="audit-view-button"
+          onClick={() =>
+            setSelectedAuditEvent(
+              selectedAuditEvent?.id === event.id ? null : event
+            )
+          }
+        >
+          <Eye size={15} />
+          {selectedAuditEvent?.id === event.id ? 'Hide' : 'Inspect'}
+        </button>
+      </td>
+    </tr>
+
+    {selectedAuditEvent?.id === event.id && (
+      <tr className="audit-expanded-row">
+        <td colSpan={6}>
+          <div className="audit-expanded-content">
+            <h3>Audit Event Details</h3>
+
+            <div className="audit-expanded-grid">
+              <div>
+                <span>Full Event ID</span>
+                <code>{event.id}</code>
+              </div>
+
+              <div>
+                <span>Event Type</span>
+                <strong>{event.event_type}</strong>
+              </div>
+
+              <div>
+                <span>Actor</span>
+                <strong>{event.actor}</strong>
+              </div>
+
+              <div>
+                <span>Action</span>
+                <strong>{event.action}</strong>
+              </div>
+
+              <div>
+                <span>Decision</span>
+                <DecisionBadge decision={event.decision} />
+              </div>
+
+              <div>
+                <span>Timestamp</span>
+                <strong>{formatDate(event.created_at)}</strong>
+              </div>
+
+              <div className="audit-reason">
+                <span>Security Reason</span>
+                <p>{event.reason}</p>
+              </div>
+
+              <div className="audit-hash">
+                <span>Previous Hash</span>
+                <code>{event.previous_hash || 'Not available'}</code>
+              </div>
+
+              <div className="audit-hash">
+                <span>Event Hash</span>
+                <code>{event.event_hash || 'Not available'}</code>
+              </div>
+            </div>
+          </div>
+        </td>
+      </tr>
+    )}
+  </Fragment>
+))}
+ 
+</tbody>
+              </table>
+              {!auditEventsLoading && auditEvents.length === 0 && (
+                <EmptyState icon={Search} title="No audit events found" message="Try a different search term or decision filter." />
+              )}
+              {auditEventsLoading && <div className="audit-loading">Loading audit events…</div>}
+            </div>
+
+            {selectedAuditEvent && (
+              <div className="audit-event-detail">
+                <div className="detail-heading">
+                  <div>
+                    <div className="panel-kicker">EVENT FORENSICS</div>
+                    <h3>Audit event details</h3>
+                  </div>
+                  <button className="audit-view-button" onClick={() => setSelectedAuditEvent(null)}><X size={15} /> Close</button>
+                </div>
+                <div className="audit-event-meta">
+                  <span>Event ID</span><code>{selectedAuditEvent.id}</code>
+                  <span>Event type</span><strong>{selectedAuditEvent.event_type}</strong>
+                  <span>Actor</span><strong>{selectedAuditEvent.actor}</strong>
+                  <span>Action</span><strong>{selectedAuditEvent.action}</strong>
+                  <span>Decision</span><strong><DecisionBadge decision={selectedAuditEvent.decision} /></strong>
+                  <span>Timestamp</span><strong>{formatDate(selectedAuditEvent.created_at)}</strong>
+                  <span>Reason</span><p>{selectedAuditEvent.reason}</p>
+                  <span>Previous hash</span><code>{selectedAuditEvent.previous_hash || 'Not available'}</code>
+                  <span>Event hash</span><code>{selectedAuditEvent.event_hash || 'Not available'}</code>
+                </div>
+              </div>
+            )}
+
+            <div className="audit-pagination">
+              <span>Showing {auditEvents.length} of {auditTotal} events · Page {auditPage} of {Math.max(auditTotalPages, 1)}</span>
+              <div>
+                <button className="refresh-button" disabled={auditPage <= 1 || auditEventsLoading} onClick={() => {
+                  setAuditPage((page) => Math.max(1, page - 1))
+                  setSelectedAuditEvent(null)
+                }}><ChevronLeft size={15} /> Previous</button>
+                <button className="refresh-button" disabled={auditPage >= auditTotalPages || auditEventsLoading} onClick={() => {
+                  setAuditPage((page) => Math.min(auditTotalPages, page + 1))
+                  setSelectedAuditEvent(null)
+                }}>Next <ChevronRight size={15} /></button>
+              </div>
+            </div>
+          </section>
+
+          <section className="panel activity-panel" id="activity">
+            <div className="panel-heading activity-heading">
+              <div>
+                <div className="panel-kicker">RUNTIME TRACE</div>
+                <h2>Recent tool activity</h2>
+              </div>
+              <div className="activity-controls">
+                <div className="filter-tabs">
+                  {['ALL', 'ALLOW', 'BLOCK'].map((value) => (
+                    <button
+                      key={value}
+                      className={filter === value ? 'filter-active' : ''}
+                      onClick={() => setFilter(value)}
+                    >
+                      {value === 'ALL' ? 'All' : value === 'ALLOW' ? 'Allowed' : 'Blocked'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table className="activity-table">
+                <thead>
+                  <tr>
+                    <th>TOOL / ACTION</th>
+                    <th>ACTOR</th>
+                    <th>DECISION</th>
+                    <th>RISK</th>
+                    <th>TIMESTAMP</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredActivity.map((event) => (
+                    <tr key={event.trace_id}>
+                      <td>
+                        <div className="tool-cell"><Terminal size={15} /><strong>{event.tool_name}</strong></div>
+                        <small className="reason-text">{event.reason}</small>
+                      </td>
+                      <td>{event.actor}</td>
+                      <td><DecisionBadge decision={event.decision} /></td>
+                      <td><RiskBadge level={event.risk_level} /></td>
+                      <td className="timestamp-cell">{formatTime(event.timestamp)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {filteredActivity.length === 0 && (
+                <EmptyState title="No matching events" message="Try another filter or send a tool call to the gateway." />
+              )}
+            </div>
+            <div className="table-footer">
+              Showing {filteredActivity.length} of {activity.length} recent events
+              <span>Auto-refresh: 5 seconds</span>
+            </div>
+          </section>
+
+          <footer className="footer">
+            <div><Shield size={14} /> AEGIS <span>AI SECURITY GATEWAY</span></div>
+            <div><span className="status-dot" /> API monitoring {error ? 'disconnected' : 'enabled'}</div>
+            <div>SECURITY OPERATIONS CENTER · M4</div>
+          </footer>
+        </div>
+      </main>
+
+      {loading && (
+        <div className="loading-indicator">
+          <RefreshCw size={14} className="spinning" /> Connecting to AEGIS gateway...
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default App
