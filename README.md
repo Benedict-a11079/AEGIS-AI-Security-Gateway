@@ -405,7 +405,13 @@ Today, AEGIS protects tools that are routed through its gateway. The planned **S
 
 ## 👥 Team
 
-Built for **Clash of Commits** by the AEGIS team.
+**Team Paradigm** · Saveetha Engineering College, built for **Clash of Commits**
+
+- A. Benedict Fernando
+- Alapati Kranthi Kiran
+- Hemanth Kumar
+- Akshaya Sree
+- Rithvik
 
 ---
 
