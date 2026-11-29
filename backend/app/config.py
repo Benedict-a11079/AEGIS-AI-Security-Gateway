@@ -6,7 +6,7 @@ class Settings(BaseSettings):
     app_name: str = "AEGIS Security Gateway"
     app_env: str = "development"
     database_path: str = "./data/aegis.db"
-    allowed_origins: str = "http://localhost:5173"
+    allowed_origins: str = "http://localhost:5173,https://aegis-frontend-tau-ruby.vercel.app"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
