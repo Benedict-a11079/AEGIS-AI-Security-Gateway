@@ -190,7 +190,7 @@ const verifyAudit = useCallback(async () => {
       setError('')
     } catch (err) {
       setError(
-        'Cannot connect to the AEGIS API. Check that your FastAPI server is running at ' +
+        'Cannot connect to the KAVACH Guardrails API. Check that your FastAPI server is running at ' +
         API_BASE
       )
     } finally {
@@ -206,7 +206,7 @@ const verifyAudit = useCallback(async () => {
       setApprovals(result.approvals || [])
     } catch (err) {
       console.error('Approval queue loading failed:', err)
-      setApprovalMessage('Unable to load approval requests. Check the AEGIS API.')
+      setApprovalMessage('Unable to load approval requests. Check the KAVACH Guardrails API.')
     } finally {
       setApprovalsLoading(false)
     }
@@ -304,7 +304,7 @@ const verifyAudit = useCallback(async () => {
         <div className="brand">
           <div className="brand-mark"><Shield size={23} /></div>
           <div>
-            <div className="brand-name">AEGIS<span>.</span></div>
+            <div className="brand-name">KAVACH<span>.</span></div>
             <div className="brand-subtitle">AI SECURITY PLATFORM</div>
           </div>
           <button className="mobile-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu">
@@ -344,7 +344,7 @@ const verifyAudit = useCallback(async () => {
         <div className="sidebar-bottom">
           <div className="sidebar-user-icon"><LockKeyhole size={17} /></div>
           <div>
-            <strong>AEGIS DEFENSE</strong>
+            <strong>KAVACH GUARDRAILS</strong>
             <small>Security operations</small>
           </div>
           <span className="version-tag">M4</span>
@@ -360,7 +360,7 @@ const verifyAudit = useCallback(async () => {
               <Menu size={21} />
             </button>
             <div>
-              <div className="breadcrumb">AEGIS <ChevronRight size={13} /> SECURITY CENTER</div>
+              <div className="breadcrumb">KAVACH <ChevronRight size={13} /> SECURITY CENTER</div>
               <div className="page-heading">Security Operations Center</div>
             </div>
           </div>
@@ -969,7 +969,7 @@ const verifyAudit = useCallback(async () => {
           </section>
 
           <footer className="footer">
-            <div><Shield size={14} /> AEGIS <span>AI SECURITY GATEWAY</span></div>
+            <div><Shield size={14} /> KAVACH GUARDRAILS <span>AI EXECUTION GUARDRAILS & INSPECTION SYSTEM</span></div>
             <div><span className="status-dot" /> API monitoring {error ? 'disconnected' : 'enabled'}</div>
             <div>SECURITY OPERATIONS CENTER · M4</div>
           </footer>
@@ -978,7 +978,7 @@ const verifyAudit = useCallback(async () => {
 
       {loading && (
         <div className="loading-indicator">
-          <RefreshCw size={14} className="spinning" /> Connecting to AEGIS gateway...
+          <RefreshCw size={14} className="spinning" /> Connecting to KAVACH Guardrails...
         </div>
       )}
     </div>

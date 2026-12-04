@@ -1153,7 +1153,7 @@ button {
     padding: 6px 8px;
   }
 }
-/* AEGIS Audit Integrity Panel */
+/* KAVACH Audit Integrity Panel */
 
 .audit-panel {
   margin-bottom: 20px;
@@ -1204,7 +1204,7 @@ button {
     grid-template-columns: 1fr;
   }
 }
-/* AEGIS Audit Event Explorer */
+/* KAVACH Audit Event Explorer */
 .audit-explorer-panel { margin-top: 20px; padding: 22px; }
 .audit-explorer-controls { display: flex; gap: 12px; align-items: center; margin: 20px 0; flex-wrap: wrap; }
 .audit-search { display: flex; align-items: center; gap: 10px; flex: 1 1 360px; min-width: 220px; padding: 9px 12px; border: 1px solid var(--border-color, #263244); border-radius: 9px; background: rgba(255,255,255,.025); color: #8290a8; }
@@ -1236,7 +1236,7 @@ button {
 }
 
 
-/* AEGIS Human-in-the-Loop Approval Queue */
+/* KAVACH Human-in-the-Loop Approval Queue */
 .approval-panel {
   margin-bottom: 20px;
 }
