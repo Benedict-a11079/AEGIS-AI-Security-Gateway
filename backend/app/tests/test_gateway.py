@@ -1,9 +1,10 @@
-import pytest
+﻿import pytest
 from fastapi.testclient import TestClient
 from app.main import app
 from app.security.task_store import clear_tasks
 from app.execution.tool_gateway import DEMO_OUTBOX
 from app.security.shadow_trace import clear_traces
+from app.security.approval_manager import clear_approvals
 import sqlite3
 from contextlib import contextmanager
 
@@ -50,6 +51,7 @@ def reset_demo_state(tmp_path, monkeypatch):
     clear_tasks()
     DEMO_OUTBOX.clear()
     clear_traces()
+    clear_approvals()
 
 
 def create_task(client, **overrides):
@@ -140,10 +142,11 @@ def test_authorized_email_is_only_simulated():
             "actor": "demo-user",
             "role": "developer",
         })
-    assert response.json()["decision"] == "ALLOW"
-    assert response.json()["executed"] is True
-    assert response.json()["result"]["status"] == "simulated_sent"
-    assert len(DEMO_OUTBOX) == 1
+    assert response.status_code == 200
+    assert response.json()["decision"] == "REVIEW_REQUIRED"
+    assert response.json()["executed"] is False
+    assert response.json()["approval_id"] is not None
+    assert DEMO_OUTBOX == []
 
 def test_prompt_injection_is_blocked_before_execution(monkeypatch):
     from app.routes import security
@@ -387,4 +390,153 @@ def test_request_role_cannot_override_task_role():
     assert response.status_code == 200
     assert response.json()["decision"] == "BLOCK"
     assert response.json()["executed"] is False
+    assert DEMO_OUTBOX == []
+
+
+
+
+
+# ---------------------------------------------------------
+# HUMAN APPROVAL WORKFLOW TESTS
+# ---------------------------------------------------------
+
+def test_requester_cannot_approve_own_email():
+    with TestClient(app) as client:
+        task_id = create_task(client)
+
+        response = client.post("/api/v1/tool-calls", json={
+            "task_id": task_id,
+            "tool_name": "send_email",
+            "arguments": {
+                "to": "manager@example.com",
+                "body": "Approval test",
+            },
+            "actor": "demo-user",
+            "role": "developer",
+        })
+
+        approval_id = response.json()["approval_id"]
+
+        decision_response = client.post(
+            f"/api/v1/approvals/{approval_id}/decision",
+            json={
+                "decision_actor": "demo-user",
+                "decision": "APPROVED",
+            },
+        )
+
+    assert response.json()["decision"] == "REVIEW_REQUIRED"
+    assert decision_response.status_code == 403
+    assert DEMO_OUTBOX == []
+
+
+def test_different_user_can_approve_email():
+    with TestClient(app) as client:
+        task_id = create_task(client)
+
+        response = client.post("/api/v1/tool-calls", json={
+            "task_id": task_id,
+            "tool_name": "send_email",
+            "arguments": {
+                "to": "manager@example.com",
+                "body": "Approval test",
+            },
+            "actor": "demo-user",
+            "role": "developer",
+        })
+
+        approval_id = response.json()["approval_id"]
+
+        decision_response = client.post(
+            f"/api/v1/approvals/{approval_id}/decision",
+            json={
+                "decision_actor": "security-admin",
+                "decision": "APPROVED",
+            },
+        )
+
+    assert response.json()["decision"] == "REVIEW_REQUIRED"
+    assert decision_response.status_code == 200
+    assert decision_response.json()["status"] == "APPROVED"
+    assert DEMO_OUTBOX == []
+
+
+def test_approved_email_executes_only_once():
+    with TestClient(app) as client:
+        task_id = create_task(client)
+
+        response = client.post("/api/v1/tool-calls", json={
+            "task_id": task_id,
+            "tool_name": "send_email",
+            "arguments": {
+                "to": "manager@example.com",
+                "body": "Approved project update",
+            },
+            "actor": "demo-user",
+            "role": "developer",
+        })
+
+        approval_id = response.json()["approval_id"]
+
+        decision_response = client.post(
+            f"/api/v1/approvals/{approval_id}/decision",
+            json={
+                "decision_actor": "security-admin",
+                "decision": "APPROVED",
+            },
+        )
+
+        execution_response = client.post(
+            f"/api/v1/approvals/{approval_id}/execute",
+            json={"actor": "demo-user"},
+        )
+
+        repeated_execution = client.post(
+            f"/api/v1/approvals/{approval_id}/execute",
+            json={"actor": "demo-user"},
+        )
+
+    assert decision_response.status_code == 200
+    assert execution_response.status_code == 200
+    assert execution_response.json()["decision"] == "ALLOW"
+    assert execution_response.json()["executed"] is True
+    assert execution_response.json()["result"]["status"] == "simulated_sent"
+
+    assert repeated_execution.status_code == 409
+    assert len(DEMO_OUTBOX) == 1
+
+
+def test_rejected_email_never_executes():
+    with TestClient(app) as client:
+        task_id = create_task(client)
+
+        response = client.post("/api/v1/tool-calls", json={
+            "task_id": task_id,
+            "tool_name": "send_email",
+            "arguments": {
+                "to": "manager@example.com",
+                "body": "Rejected project update",
+            },
+            "actor": "demo-user",
+            "role": "developer",
+        })
+
+        approval_id = response.json()["approval_id"]
+
+        decision_response = client.post(
+            f"/api/v1/approvals/{approval_id}/decision",
+            json={
+                "decision_actor": "security-admin",
+                "decision": "REJECTED",
+            },
+        )
+
+        execution_response = client.post(
+            f"/api/v1/approvals/{approval_id}/execute",
+            json={"actor": "demo-user"},
+        )
+
+    assert decision_response.status_code == 200
+    assert decision_response.json()["status"] == "REJECTED"
+    assert execution_response.status_code == 409
     assert DEMO_OUTBOX == []

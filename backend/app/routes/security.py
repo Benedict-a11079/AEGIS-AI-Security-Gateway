@@ -1,10 +1,11 @@
-
-from fastapi import APIRouter, HTTPException, Query
+﻿from fastapi import APIRouter, HTTPException, Query
 
 from app.security.models import (
     TaskCreate,
     ToolCallRequest,
     ToolCallResponse,
+    ApprovalDecisionRequest,
+    ApprovalExecutionRequest,
 )
 from app.security.task_store import create_task, get_task
 from app.security.policy_engine import evaluate_tool_call
@@ -24,11 +25,163 @@ from app.audit.logger import (
 )
 from app.security.intent_lock import evaluate_intent
 from app.security.privilege_guard import detect_privilege_escalation
+
+from app.security.approval_manager import (
+    request_approval,
+    get_approval,
+    decide_approval,
+    consume_approval,
+    list_approvals,
+)
+
 router = APIRouter(prefix="/api/v1", tags=["security gateway"])
 
 
+# ---------------------------------------------------------
+# SHARED SECURITY VALIDATION
+# ---------------------------------------------------------
+
+def inspect_action(
+    task,
+    actor,
+    role,
+    tool_name,
+    arguments,
+    source_content=None,
+):
+    """
+    Run the existing AEGIS security checks.
+    Returns: decision, reason, risk_level.
+    """
+
+    decision = "BLOCK"
+    reason = ""
+    risk_level = "LOW"
+
+    # 1. Verify task ownership.
+    if actor != task.actor:
+        return (
+            "BLOCK",
+            "Actor does not match the task contract owner.",
+            "HIGH",
+        )
+
+    # 2. Detect privilege escalation and role tampering.
+    escalation, escalation_reason = detect_privilege_escalation(
+        task,
+        role,
+        tool_name,
+    )
+
+    if escalation:
+        return "BLOCK", escalation_reason, "HIGH"
+
+    # 3. Inspect untrusted source content.
+    injection_report = (
+        detect_prompt_injection(source_content)
+        if source_content
+        else {
+            "detected": False,
+            "risk_level": "LOW",
+            "findings": [],
+        }
+    )
+
+    if injection_report["detected"]:
+        categories = sorted({
+            finding["category"]
+            for finding in injection_report["findings"]
+        })
+
+        reason = (
+            "Indirect prompt injection detected in untrusted source "
+            f"content. Categories: {', '.join(categories)}."
+        )
+
+        return "BLOCK", reason, injection_report["risk_level"]
+
+    # 4. Scan proposed arguments for secrets.
+    secret_report = scan_secrets(arguments)
+
+    if secret_report["detected"]:
+        secret_types = sorted({
+            finding["type"]
+            for finding in secret_report["findings"]
+        })
+
+        reason = (
+            "Potential secret exposure detected in tool arguments. "
+            f"Types: {', '.join(secret_types)}."
+        )
+
+        return "BLOCK", reason, secret_report["risk_level"]
+
+    # 5. Apply task and role policies.
+    decision, reason = evaluate_tool_call(
+        task,
+        tool_name,
+        arguments,
+        task.role,
+    )
+
+    if decision != "ALLOW":
+        return decision, reason, "HIGH"
+
+    # 6. Verify alignment with original task intent.
+    intent_decision, intent_reason = evaluate_intent(
+        task,
+        tool_name,
+        arguments,
+    )
+
+    if intent_decision == "BLOCK":
+        return "BLOCK", intent_reason, "HIGH"
+
+    return "ALLOW", "All security checks passed.", "LOW"
+
+
+# ---------------------------------------------------------
+# AUDIT HELPER
+# ---------------------------------------------------------
+
+def record_security_activity(
+    actor,
+    task_id,
+    tool_name,
+    decision,
+    reason,
+    risk_level,
+    event_type="tool_call",
+):
+    event_id = record_event(
+        event_type,
+        actor,
+        tool_name,
+        decision,
+        reason,
+        risk_level=risk_level,
+        task_id=task_id,
+    )
+
+    record_trace(
+        actor=actor,
+        task_id=task_id,
+        tool_name=tool_name,
+        decision=decision,
+        reason=reason,
+        risk_level=risk_level,
+    )
+
+    return event_id
+
+
+# ---------------------------------------------------------
+# TASK CREATION
+# ---------------------------------------------------------
+
 @router.post("/tasks")
 def create_authorized_task(request: TaskCreate):
+
     task = create_task(
         request.description,
         request.allowed_tools,
@@ -49,8 +202,13 @@ def create_authorized_task(request: TaskCreate):
     }
 
 
+# ---------------------------------------------------------
+# TOOL CALL INTERCEPTION
+# ---------------------------------------------------------
+
 @router.post("/tool-calls", response_model=ToolCallResponse)
 def intercept_tool_call(request: ToolCallRequest):
+
     task = get_task(request.task_id)
 
     if task is None:
@@ -59,90 +217,49 @@ def intercept_tool_call(request: ToolCallRequest):
             detail="Unknown or expired task. Create a task contract first.",
         )
 
-    decision = "BLOCK"
-    reason = ""
+    decision, reason, risk_level = inspect_action(
+        task=task,
+        actor=request.actor,
+        role=request.role,
+        tool_name=request.tool_name,
+        arguments=request.arguments,
+        source_content=request.source_content,
+    )
+
     result = None
     executed = False
-    risk_level = "LOW"
+    approval_id = None
+    event_type = "tool_call"
 
-    # 1. Verify task owner.
-        # 1. Verify task owner.
-    if request.actor != task.actor:
-        reason = "Actor does not match the task contract owner."
-        risk_level = "HIGH"
+    # Sensitive actions must wait for human approval.
+    if decision == "ALLOW" and request.tool_name == "send_email":
 
-    # 2. Detect privilege escalation and role tampering.
-    elif detect_privilege_escalation(
-        task,
-        request.role,
-        request.tool_name,
-    )[0]:
-        _, reason = detect_privilege_escalation(
-            task,
-            request.role,
-            request.tool_name,
-        )
-        risk_level = "HIGH"
+        try:
+            approval = request_approval(
+                actor=request.actor,
+                task_id=request.task_id,
+                tool_name=request.tool_name,
+                arguments=request.arguments,
+                ttl_seconds=300,
+            )
 
-    else:
-        # 2. Inspect untrusted source content for prompt injection.
-        injection_report = (
-            detect_prompt_injection(request.source_content)
-            if request.source_content
-            else {"detected": False, "risk_level": "LOW", "findings": []}
-        )
-
-        # 3. Scan proposed tool arguments for secrets.
-        secret_report = scan_secrets(request.arguments)
-
-        # 4. Block detected injection.
-        if injection_report["detected"]:
-            categories = sorted({
-                finding["category"]
-                for finding in injection_report["findings"]
-            })
+            approval_id = approval["approval_id"]
+            decision = "REVIEW_REQUIRED"
             reason = (
-                "Indirect prompt injection detected in untrusted source "
-                f"content. Categories: {', '.join(categories)}."
+                "Security checks passed. Human approval is required "
+                "before this email action can execute."
             )
-            risk_level = injection_report["risk_level"]
+            risk_level = "MEDIUM"
+            event_type = "approval_required"
 
-        # 5. Block credential exposure.
-        elif secret_report["detected"]:
-            secret_types = sorted({
-                finding["type"]
-                for finding in secret_report["findings"]
-            })
-            reason = (
-                "Potential secret exposure detected in tool arguments. "
-                f"Types: {', '.join(secret_types)}."
-            )
-            risk_level = secret_report["risk_level"]
+        except (ValueError, TypeError) as exc:
+            decision = "BLOCK"
+            reason = f"Could not create approval request: {exc}"
+            risk_level = "HIGH"
 
-                # 6. Apply task and role policies.
-        else:
-            decision, reason = evaluate_tool_call(
-                task,
-                request.tool_name,
-                request.arguments,
-                task.role,
-            )
+    # Other authorized actions may execute immediately.
+    elif decision == "ALLOW":
 
-            # 7. Verify alignment with original task intent.
-            if decision == "ALLOW":
-                intent_decision, intent_reason = evaluate_intent(
-                    task,
-                    request.tool_name,
-                    request.arguments,
-                )
-
-                if intent_decision == "BLOCK":
-                    decision = "BLOCK"
-                    reason = intent_reason
-                    risk_level = "HIGH"
-
-    # 8. Execute only after every security check passes.
-    if decision == "ALLOW":
         try:
             result = execute_tool(
                 request.tool_name,
@@ -155,31 +272,17 @@ def intercept_tool_call(request: ToolCallRequest):
             reason = f"Execution adapter rejected the request: {exc}"
             risk_level = "HIGH"
 
-    
-
-    # Record security events with specific classifications.
-    event_type = "tool_call"
-
     if decision == "BLOCK" and "privilege" in reason.lower():
         event_type = "privilege_escalation"
 
-    event_id = record_event(
-        event_type,
-        request.actor,
-        request.tool_name,
-        decision,
-        reason,
-        risk_level=risk_level,
-        task_id=request.task_id,
-    )
-    # 9. Record a privacy-conscious runtime trace.
-    trace = record_trace(
+    event_id = record_security_activity(
         actor=request.actor,
         task_id=request.task_id,
         tool_name=request.tool_name,
         decision=decision,
         reason=reason,
         risk_level=risk_level,
+        event_type=event_type,
     )
 
     return ToolCallResponse(
@@ -188,8 +291,250 @@ def intercept_tool_call(request: ToolCallRequest):
         reason=reason,
         result=result,
         event_id=event_id,
+        approval_id=approval_id,
     )
 
+
+# ---------------------------------------------------------
+# LIST APPROVAL REQUESTS
+# ---------------------------------------------------------
+
+@router.get("/approvals")
+def list_approval_requests(
+    status: str | None = Query(default="PENDING")
+):
+    try:
+        approvals = list_approvals(status=status)
+        return {
+            "total": len(approvals),
+            "approvals": approvals
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------# VIEW AN APPROVAL REQUEST
+# ---------------------------------------------------------
+
+@router.get("/approvals/{approval_id}")
+def view_approval(
+    approval_id: str,
+    actor: str = Query(min_length=1),
+):
+
+    approval = get_approval(approval_id)
+
+    if approval is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Approval request not found.",
+        )
+
+    if approval["actor"] != actor:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the requesting actor can view this approval.",
+        )
+
+    return approval
+
+
+# ---------------------------------------------------------
+# APPROVE OR REJECT
+# ---------------------------------------------------------
+
+@router.post("/approvals/{approval_id}/decision")
+def submit_approval_decision(
+    approval_id: str,
+    request: ApprovalDecisionRequest,
+):
+
+    approval = get_approval(approval_id)
+
+    if approval is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Approval request not found.",
+        )
+
+    outcome = decide_approval(
+        approval_id=approval_id,
+        decision_actor=request.decision_actor,
+        decision=request.decision,
+    )
+
+    status = outcome["status"]
+
+    if status == "DENIED":
+        raise HTTPException(
+            status_code=403,
+            detail=outcome.get("message", "Approval denied."),
+        )
+
+    if status == "EXPIRED":
+        raise HTTPException(
+            status_code=410,
+            detail="Approval request has expired.",
+        )
+
+    if status == "NOT_FOUND":
+        raise HTTPException(
+            status_code=404,
+            detail="Approval request not found.",
+        )
+
+    if status != request.decision:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Approval cannot be changed. Current status: {status}.",
+        )
+
+    record_security_activity(
+        actor=request.decision_actor,
+        task_id=approval["task_id"],
+        tool_name=approval["tool_name"],
+        decision=status,
+        reason=f"Human approval decision recorded: {status}.",
+        risk_level="MEDIUM",
+        event_type="approval_decision",
+    )
+
+    return outcome
+
+
+# ---------------------------------------------------------
+# EXECUTE AN APPROVED ACTION
+# ---------------------------------------------------------
+
+@router.post("/approvals/{approval_id}/execute")
+def execute_approved_action(
+    approval_id: str,
+    request: ApprovalExecutionRequest,
+):
+
+    approval = get_approval(approval_id)
+
+    if approval is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Approval request not found.",
+        )
+
+    # Only the original requester can execute their action.
+    if approval["actor"] != request.actor:
+        raise HTTPException(
+            status_code=403,
+            detail="Actor does not own this approval request.",
+        )
+
+    # This initial integration supports email approvals only.
+    if approval["tool_name"] != "send_email":
+        raise HTTPException(
+            status_code=403,
+            detail="This approval type is not supported for execution.",
+        )
+
+    if approval["status"] != "APPROVED":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Approval is not ready for execution: {approval['status']}.",
+        )
+
+    task = get_task(approval["task_id"])
+
+    if task is None:
+        raise HTTPException(
+            status_code=404,
+            detail="The original task no longer exists.",
+        )
+
+    # Revalidate against the current task contract and security policies.
+    decision, reason, risk_level = inspect_action(
+        task=task,
+        actor=request.actor,
+        role=task.role,
+        tool_name=approval["tool_name"],
+        arguments=approval["arguments"],
+        source_content=None,
+    )
+
+    if decision != "ALLOW":
+        record_security_activity(
+            actor=request.actor,
+            task_id=approval["task_id"],
+            tool_name=approval["tool_name"],
+            decision="BLOCK",
+            reason=f"Approved action failed revalidation: {reason}",
+            risk_level="HIGH",
+            event_type="tool_call",
+        )
+
+        raise HTTPException(
+            status_code=403,
+            detail=f"Execution blocked during revalidation: {reason}",
+        )
+
+    # Consume approval atomically before execution.
+    # This prevents the same approval being reused.
+    consumed, consume_reason = consume_approval(
+        approval_id=approval_id,
+        actor=request.actor,
+        task_id=approval["task_id"],
+        tool_name=approval["tool_name"],
+        arguments=approval["arguments"],
+    )
+
+    if not consumed:
+        raise HTTPException(
+            status_code=409,
+            detail=consume_reason,
+        )
+
+    try:
+        result = execute_tool(
+            approval["tool_name"],
+            approval["arguments"],
+        )
+
+    except (ValueError, KeyError) as exc:
+        record_security_activity(
+            actor=request.actor,
+            task_id=approval["task_id"],
+            tool_name=approval["tool_name"],
+            decision="BLOCK",
+            reason=f"Approved execution adapter rejected request: {exc}",
+            risk_level="HIGH",
+            event_type="tool_call",
+        )
+
+        raise HTTPException(
+            status_code=400,
+            detail=f"Execution adapter rejected the request: {exc}",
+        ) from exc
+
+    event_id = record_security_activity(
+        actor=request.actor,
+        task_id=approval["task_id"],
+        tool_name=approval["tool_name"],
+        decision="ALLOW",
+        reason="Approved action revalidated and executed successfully.",
+        risk_level="MEDIUM",
+        event_type="tool_call",
+    )
+
+    return {
+        "decision": "ALLOW",
+        "executed": True,
+        "approval_id": approval_id,
+        "event_id": event_id,
+        "result": result,
+        "message": "Approved action executed successfully.",
+    }
+
+
+# ---------------------------------------------------------
+# EXISTING MONITORING ENDPOINTS
+# ---------------------------------------------------------
 
 @router.get("/traces")
 def list_runtime_traces(
@@ -209,6 +554,8 @@ def list_runtime_traces(
 @router.get("/trace-summary")
 def runtime_trace_summary():
     return get_trace_summary()
+
+
 @router.get("/incidents")
 def list_security_incidents():
     return {
@@ -225,9 +572,13 @@ def get_demo_outbox():
         "messages": DEMO_OUTBOX,
         "notice": "Sandbox only. No real email was sent.",
     }
+
+
 @router.get("/audit/verify")
 def verify_audit_integrity():
     return verify_audit_chain()
+
+
 @router.get("/audit/events")
 def list_audit_events(
     search: str | None = None,

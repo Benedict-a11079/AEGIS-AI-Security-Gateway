@@ -1,5 +1,4 @@
-
-from typing import Any
+﻿from typing import Any
 from pydantic import BaseModel, Field
 
 
@@ -19,8 +18,6 @@ class ToolCallRequest(BaseModel):
     actor: str = "demo-user"
     role: str = "developer"
 
-    # Untrusted content read by the AI agent.
-    # Examples: GitHub issue comments, emails and documents.
     source_content: str | None = Field(
         default=None,
         max_length=50000,
@@ -34,3 +31,13 @@ class ToolCallResponse(BaseModel):
     reason: str
     result: Any = None
     event_id: str
+    approval_id: str | None = None
+
+
+class ApprovalDecisionRequest(BaseModel):
+    decision_actor: str = Field(min_length=1, max_length=200)
+    decision: str = Field(pattern="^(APPROVED|REJECTED)$")
+
+
+class ApprovalExecutionRequest(BaseModel):
+    actor: str = Field(min_length=1, max_length=200)

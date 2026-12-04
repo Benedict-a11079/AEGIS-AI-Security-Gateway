@@ -127,6 +127,12 @@ const [auditLoading, setAuditLoading] = useState(false)
   const [auditEventsLoading, setAuditEventsLoading] = useState(false)
   const [selectedAuditEvent, setSelectedAuditEvent] = useState(null)
 
+  const [approvals, setApprovals] = useState([])
+  const [approvalsLoading, setApprovalsLoading] = useState(false)
+  const [approvalActionId, setApprovalActionId] = useState(null)
+  const [approvalMessage, setApprovalMessage] = useState('')
+
+
 const verifyAudit = useCallback(async () => {
   setAuditLoading(true)
 
@@ -163,6 +169,9 @@ const verifyAudit = useCallback(async () => {
     }
   }, [auditPage, appliedAuditSearch, auditDecision])
 
+
+
+
   const loadDashboard = useCallback(async (background = false) => {
     if (background) setRefreshing(true)
     else setLoading(true)
@@ -189,6 +198,60 @@ const verifyAudit = useCallback(async () => {
       setRefreshing(false)
     }
   }, [])
+
+  const loadApprovals = useCallback(async () => {
+    setApprovalsLoading(true)
+    try {
+      const result = await fetchJSON('/api/v1/approvals?status=PENDING')
+      setApprovals(result.approvals || [])
+    } catch (err) {
+      console.error('Approval queue loading failed:', err)
+      setApprovalMessage('Unable to load approval requests. Check the AEGIS API.')
+    } finally {
+      setApprovalsLoading(false)
+    }
+  }, [])
+
+  const decideApproval = useCallback(async (approvalId, decision) => {
+    setApprovalActionId(approvalId)
+    setApprovalMessage('')
+
+    try {
+      const response = await fetch(
+        `${API_BASE}/api/v1/approvals/${approvalId}/decision`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            decision_actor: 'security-admin',
+            decision,
+          }),
+        }
+      )
+
+      const result = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(result.detail || `Request failed with HTTP ${response.status}`)
+      }
+
+      setApprovalMessage(
+        `Request ${decision.toLowerCase()} successfully.`
+      )
+      await loadApprovals()
+      await loadDashboard(true)
+    } catch (err) {
+      setApprovalMessage(err.message || 'Unable to submit approval decision.')
+    } finally {
+      setApprovalActionId(null)
+    }
+  }, [loadApprovals, loadDashboard])
+
+  useEffect(() => {
+    loadApprovals()
+    const approvalTimer = window.setInterval(loadApprovals, 5000)
+    return () => window.clearInterval(approvalTimer)
+  }, [loadApprovals])
 
   useEffect(() => {
   loadDashboard()
@@ -340,7 +403,113 @@ const verifyAudit = useCallback(async () => {
             <MetricCard title="Allowed actions" value={allowed} subtitle="Passed security policies" icon={ShieldCheck} tone="green" />
             <MetricCard title="Blocked actions" value={blocked} subtitle="Denied by security gateway" icon={ShieldAlert} tone="red" />
             <MetricCard title="Critical incidents" value={critical} subtitle={`${overview?.open_incidents || 0} open incidents`} icon={AlertTriangle} tone="orange" />
+
           </section>
+
+          <section className="panel approval-panel" id="approvals">
+            <div className="panel-heading">
+              <div>
+                <div className="panel-kicker">HUMAN-IN-THE-LOOP SECURITY</div>
+                <h2>
+                  Approval Queue
+                  <span className="heading-count">{approvals.length}</span>
+                </h2>
+              </div>
+              <button
+                className="refresh-button"
+                onClick={loadApprovals}
+                disabled={approvalsLoading}
+              >
+                <RefreshCw size={15} className={approvalsLoading ? 'spinning' : ''} />
+                Refresh
+              </button>
+            </div>
+
+            <p className="approval-description">
+              Sensitive actions are held until a reviewer makes a decision.
+              Pending requests expire automatically.
+            </p>
+
+            {approvalMessage && (
+              <div className="approval-message" role="status">
+                {approvalMessage}
+              </div>
+            )}
+
+            {approvals.length > 0 ? (
+              <div className="approval-list">
+                {approvals.map((approval) => (
+                  <article className="approval-card" key={approval.approval_id}>
+                    <div className="approval-card-top">
+                      <div>
+                        <span className="approval-tool-icon">
+                          <ShieldAlert size={18} />
+                        </span>
+                        <strong>{approval.tool_name}</strong>
+                      </div>
+                      <span className="approval-pending">PENDING REVIEW</span>
+                    </div>
+
+                    <div className="approval-meta">
+                      <div>
+                        <span>Requested by</span>
+                        <strong>{approval.actor}</strong>
+                      </div>
+                      <div>
+                        <span>Task ID</span>
+                        <code>{approval.task_id}</code>
+                      </div>
+                      <div>
+                        <span>Requested at</span>
+                        <strong>{formatDate(approval.created_at)}</strong>
+                      </div>
+                      <div>
+                        <span>Expires at</span>
+                        <strong>{formatDate(approval.expires_at)}</strong>
+                      </div>
+                    </div>
+
+                    <div className="approval-arguments">
+                      <span>PROPOSED ACTION DETAILS</span>
+                      <pre>{JSON.stringify(approval.arguments || {}, null, 2)}</pre>
+                    </div>
+
+                    <div className="approval-actions">
+                      <button
+                        className="approval-reject"
+                        disabled={approvalActionId === approval.approval_id}
+                        onClick={() => decideApproval(approval.approval_id, 'REJECTED')}
+                      >
+                        <XCircle size={15} />
+                        Reject
+                      </button>
+                      <button
+                        className="approval-accept"
+                        disabled={approvalActionId === approval.approval_id}
+                        onClick={() => decideApproval(approval.approval_id, 'APPROVED')}
+                      >
+                        <CheckCircle2 size={15} />
+                        {approvalActionId === approval.approval_id ? 'Submitting...' : 'Approve'}
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <EmptyState
+                icon={ShieldCheck}
+                title="No pending approvals"
+                message="The queue is clear. Sensitive actions requiring human review will appear here."
+              />
+            )}
+
+            <div className="approval-footer">
+              <span><span className="status-dot" /> LIVE QUEUE</span>
+              <span>Auto-refresh: 5 seconds</span>
+              <span>Reviewer: security-admin (demo)</span>
+            </div>
+          </section>
+
           <section className="panel audit-panel">
   <div className="panel-heading">
     <div>
