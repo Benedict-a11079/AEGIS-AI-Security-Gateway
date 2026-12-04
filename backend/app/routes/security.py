@@ -1,4 +1,4 @@
-﻿from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, UploadFile, File
 
 from app.security.models import (
     TaskCreate,
@@ -6,11 +6,13 @@ from app.security.models import (
     ToolCallResponse,
     ApprovalDecisionRequest,
     ApprovalExecutionRequest,
+    BrowserInspectRequest,
 )
 from app.security.task_store import create_task, get_task
 from app.security.policy_engine import evaluate_tool_call
 from app.security.injection_detector import detect_prompt_injection
 from app.security.secret_scanner import scan_secrets
+from app.security.pdf_inspector import inspect_pdf
 from app.security.shadow_trace import (
     record_trace,
     get_traces,
@@ -598,3 +600,96 @@ def list_audit_events(
             status_code=422,
             detail=str(exc),
         ) from exc
+
+# ---------------------------------------------------------
+# BROWSER CONTENT INSPECTION ? NO TOOL EXECUTION
+# ---------------------------------------------------------
+
+@router.post("/browser/inspect")
+def inspect_browser_content(request: BrowserInspectRequest):
+    """
+    Inspect browser-provided content for prompt injection and secrets.
+    This endpoint never executes tools or creates approval requests.
+    """
+
+    injection_report = detect_prompt_injection(request.content)
+    secret_report = scan_secrets(request.content)
+
+    findings = {
+        "prompt_injection": injection_report["findings"],
+        "secrets": secret_report["findings"],
+    }
+
+    detected = (
+        injection_report["detected"]
+        or secret_report["detected"]
+    )
+
+    risk_order = {
+        "LOW": 0,
+        "MEDIUM": 1,
+        "HIGH": 2,
+        "CRITICAL": 3,
+    }
+
+    risk_level = max(
+        [
+            injection_report["risk_level"],
+            secret_report["risk_level"],
+        ],
+        key=lambda level: risk_order.get(level, 0),
+    )
+
+    return {
+        "decision": "BLOCK" if detected else "ALLOW",
+        "risk_level": risk_level,
+        "detected": detected,
+        "finding_count": (
+            injection_report["finding_count"]
+            + secret_report["finding_count"]
+        ),
+        "findings": findings,
+        "execution_authorized": False,
+        "message": (
+            "Potential security threat detected."
+            if detected
+            else "No known threats detected."
+        ),
+    }
+
+
+# ---------------------------------------------------------
+# PDF CONTENT SECURITY INSPECTION
+# ---------------------------------------------------------
+
+@router.post("/pdf/inspect")
+async def inspect_pdf_upload(file: UploadFile = File(...)):
+    """
+    Inspect uploaded PDF content for prompt injection and secrets.
+    Processes the file in memory. Never executes tools or authorizes actions.
+    """
+
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF files are accepted."
+        )
+
+    try:
+        pdf_bytes = await file.read(10 * 1024 * 1024 + 1)
+
+        if len(pdf_bytes) > 10 * 1024 * 1024:
+            raise HTTPException(
+                status_code=413,
+                detail="PDF exceeds the 10 MB upload limit."
+            )
+
+        result = inspect_pdf(pdf_bytes)
+
+        result["filename"] = file.filename
+        result["execution_authorized"] = False
+
+        return result
+
+    finally:
+        await file.close()

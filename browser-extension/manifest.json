@@ -1,0 +1,29 @@
+﻿{
+    "manifest_version":  3,
+    "name":  "KAVACH Guardrails",
+    "version":  "1.0.0",
+    "description":  "Real-time security inspection for AI interactions.",
+    "permissions":  [
+                        "storage"
+                    ],
+    "host_permissions":  [
+                             "http://127.0.0.1:8000/*",
+                             "http://localhost:8000/*"
+                         ],
+    "content_scripts":  [
+                            {
+                                "matches":  [
+                                                "https://chatgpt.com/*",
+                                                "https://gemini.google.com/*",
+                                                "https://claude.ai/*"
+                                            ],
+                                "js":  [
+                                           "content.js"
+                                       ],
+                                "run_at":  "document_idle"
+                            }
+                        ],
+    "background":  {
+                       "service_worker":  "background.js"
+                   }
+}

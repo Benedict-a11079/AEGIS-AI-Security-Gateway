@@ -1,4 +1,5 @@
 ﻿import json
+import os
 import sys
 from pathlib import Path
 from urllib.request import urlopen
@@ -11,15 +12,20 @@ from mcp.server.fastmcp import FastMCP
 from app.security.injection_detector import detect_prompt_injection
 from app.security.secret_scanner import scan_secrets
 
-mcp = FastMCP("AEGIS Security Guardian")
+mcp = FastMCP("KAVACH Guardrails")
 
 MAX_CONTENT_LENGTH = 50000
+DEFAULT_API_URL = "http://127.0.0.1:8000"
+API_URL = os.getenv("KAVACH_API_URL", DEFAULT_API_URL).rstrip("/")
 
 
 @mcp.resource("aegis://capabilities")
 def aegis_capabilities() -> str:
+    """Expose KAVACH Guardrails capabilities."""
+
     return json.dumps({
-        "name": "AEGIS",
+        "name": "KAVACH Guardrails",
+        "legacy_name": "AEGIS",
         "version": "0.1.0",
         "capabilities": [
             "prompt_injection_detection",
@@ -32,7 +38,7 @@ def aegis_capabilities() -> str:
 
 @mcp.tool()
 def aegis_inspect_text(content: str) -> str:
-    """Inspect untrusted text for prompt injection and secrets."""
+    """KAVACH: Inspect untrusted text for prompt injection and secrets."""
 
     if not content or not content.strip():
         return json.dumps({"status": "INVALID_INPUT"})
@@ -55,7 +61,7 @@ def aegis_inspect_text(content: str) -> str:
 
 @mcp.tool()
 def aegis_inspect_arguments(arguments_json: str) -> str:
-    """Inspect proposed tool arguments for credential exposure."""
+    """KAVACH: Inspect proposed tool arguments for credential exposure."""
 
     if len(arguments_json) > MAX_CONTENT_LENGTH:
         return json.dumps({"status": "REJECTED"})
@@ -79,20 +85,22 @@ def aegis_inspect_arguments(arguments_json: str) -> str:
 
 @mcp.tool()
 def aegis_gateway_health() -> str:
-    """Check the existing AEGIS FastAPI backend."""
+    """KAVACH: Check the configured FastAPI gateway health."""
 
     try:
-        with urlopen("http://127.0.0.1:8000/health", timeout=3) as response:
+        with urlopen(f"{API_URL}/health", timeout=5) as response:
             data = json.loads(response.read().decode("utf-8"))
 
         return json.dumps({
             "status": "CONNECTED",
+            "backend_url": API_URL,
             "gateway": data
         }, indent=2)
 
     except (URLError, HTTPError, TimeoutError, ValueError) as exc:
         return json.dumps({
             "status": "DISCONNECTED",
+            "backend_url": API_URL,
             "message": str(exc)
         }, indent=2)
 

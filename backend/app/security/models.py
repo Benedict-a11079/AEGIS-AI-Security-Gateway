@@ -41,3 +41,8 @@ class ApprovalDecisionRequest(BaseModel):
 
 class ApprovalExecutionRequest(BaseModel):
     actor: str = Field(min_length=1, max_length=200)
+
+
+class BrowserInspectRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=20000)
+    page_url: str | None = Field(default=None, max_length=2048)
