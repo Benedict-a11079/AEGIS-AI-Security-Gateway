@@ -1,0 +1,160 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KAVACH Guardrails</title>
+    <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+    <div class="dashboard">
+
+        <header class="topbar">
+            <div class="brand">
+                <div class="brand-logo">
+                    <svg viewBox="0 0 48 48" aria-hidden="true">
+                        <path d="M24 3L42 10V22C42 33 34 41 24 46C14 41 6 33 6 22V10L24 3Z"
+                              fill="none" stroke="currentColor" stroke-width="3"/>
+                        <path d="M15 24L21 30L34 17"
+                              fill="none" stroke="currentColor" stroke-width="3"
+                              stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                </div>
+                <div>
+                    <h1>KAVACH</h1>
+                    <span>GUARDRAILS</span>
+                </div>
+            </div>
+
+            <div class="status-pill">
+                <span class="status-dot"></span>
+                <span id="systemStatus">ACTIVE</span>
+            </div>
+        </header>
+
+        <main>
+            <section class="hero">
+                <div class="orbital">
+                    <div class="orbit orbit-one"></div>
+                    <div class="orbit orbit-two"></div>
+                    <div class="shield-core">
+                        <svg viewBox="0 0 48 48" aria-hidden="true">
+                            <path d="M24 3L42 10V22C42 33 34 41 24 46C14 41 6 33 6 22V10L24 3Z"
+                                  fill="none" stroke="currentColor" stroke-width="2.5"/>
+                            <path d="M15 24L21 30L34 17"
+                                  fill="none" stroke="currentColor" stroke-width="2.5"
+                                  stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                    </div>
+                </div>
+
+                <h2>YOUR AI IS PROTECTED</h2>
+                <p id="protectionMessage">Real-time security monitoring enabled</p>
+                <div class="platforms">
+                    <span>CHATGPT</span>
+                    <span>GEMINI</span>
+                    <span>CLAUDE</span>
+                </div>
+            </section>
+
+            <section class="section">
+                <div class="section-heading">
+                    <h3>SECURITY OVERVIEW</h3>
+                    <span class="live-label"><span></span> LIVE</span>
+                </div>
+
+                <div class="stats-grid">
+                    <article class="stat-card">
+                        <span class="stat-icon">◈</span>
+                        <strong id="totalScans">0</strong>
+                        <span>Total scans</span>
+                    </article>
+
+                    <article class="stat-card blocked">
+                        <span class="stat-icon">⛨</span>
+                        <strong id="threatsBlocked">0</strong>
+                        <span>Threats blocked</span>
+                    </article>
+
+                    <article class="stat-card">
+                        <span class="stat-icon">▤</span>
+                        <strong id="pdfScans">0</strong>
+                        <span>PDF inspections</span>
+                    </article>
+
+                    <article class="stat-card">
+                        <span class="stat-icon">✓</span>
+                        <strong id="allowedScans">0</strong>
+                        <span>Allowed requests</span>
+                    </article>
+                </div>
+            </section>
+
+            <section class="section modules-section">
+                <div class="section-heading">
+                    <h3>PROTECTION MODULES</h3>
+                    <span class="module-count">4 MODULES</span>
+                </div>
+
+                <div class="module-list">
+                    <div class="module">
+                        <div class="module-icon">⌘</div>
+                        <div class="module-info">
+                            <strong>Prompt injection detection</strong>
+                            <span>Malicious instruction analysis</span>
+                        </div>
+                        <span class="module-status">ACTIVE</span>
+                    </div>
+
+                    <div class="module">
+                        <div class="module-icon">◈</div>
+                        <div class="module-info">
+                            <strong>Secret scanning</strong>
+                            <span>Sensitive data identification</span>
+                        </div>
+                        <span class="module-status">ACTIVE</span>
+                    </div>
+
+                    <div class="module">
+                        <div class="module-icon">▤</div>
+                        <div class="module-info">
+                            <strong>PDF inspection</strong>
+                            <span>Document threat analysis</span>
+                        </div>
+                        <span class="module-status">ACTIVE</span>
+                    </div>
+
+                    <div class="module">
+                        <div class="module-icon">⛨</div>
+                        <div class="module-info">
+                            <strong>Submission protection</strong>
+                            <span>Pre-send security interception</span>
+                        </div>
+                        <span class="module-status">ACTIVE</span>
+                    </div>
+                </div>
+            </section>
+
+            <section class="section activity-section">
+                <div class="section-heading">
+                    <h3>RECENT SECURITY ACTIVITY</h3>
+                    <span class="module-count">LATEST EVENTS</span>
+                </div>
+                <div id="activityList" class="activity-list">
+                    <div class="empty-state">
+                        <span>◈</span>
+                        <p>No security events recorded yet.</p>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <footer>
+            <span>KAVACH GUARDRAILS</span>
+            <span>AI SECURITY · <b>v1.0.0</b></span>
+        </footer>
+    </div>
+
+    <script src="popup.js"></script>
+</body>
+</html>

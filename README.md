@@ -779,6 +779,18 @@ Configure the values required by the backend.
 
 Never commit real API keys, passwords, tokens, or private credentials.
 
+Set `SESSION_SECRET` to a long, random value for a stable session-signing key.
+When hosting over HTTPS, also set `SESSION_COOKIE_SECURE=true`.
+
+### Local Reviewer Accounts
+
+Create an account from the dashboard's sign-up form. Email addresses and
+PBKDF2 password hashes are stored in the configured local SQLite database
+(`DATABASE_PATH`, default `./data/aegis.db`); plaintext passwords are not stored.
+Sign-up is open, and every account has reviewer access, including access to
+security data and approval actions. Do not expose the service publicly without
+adding account controls or restricting sign-up.
+
 ### 4. Start the Backend
 
 From the `backend` directory:

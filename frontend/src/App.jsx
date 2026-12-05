@@ -38,10 +38,10 @@ import {
 } from 'recharts'
 import './App.css'
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
 
 async function fetchJSON(path) {
-  const response = await fetch(`${API_BASE}${path}`)
+  const response = await fetch(`${API_BASE}${path}`, { credentials: 'include' })
   if (!response.ok) {
     throw new Error(`${path} returned HTTP ${response.status}`)
   }
@@ -132,6 +132,103 @@ const [auditLoading, setAuditLoading] = useState(false)
   const [approvalActionId, setApprovalActionId] = useState(null)
   const [approvalMessage, setApprovalMessage] = useState('')
 
+  // Local reviewer account session
+  const [authLoading, setAuthLoading] = useState(true)
+  const [reviewer, setReviewer] = useState(null)
+  const [csrfToken, setCsrfToken] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [logoutLoading, setLogoutLoading] = useState(false)
+  const [authMode, setAuthMode] = useState('login')
+  const [authEmail, setAuthEmail] = useState('')
+  const [authPassword, setAuthPassword] = useState('')
+  const [authSubmitting, setAuthSubmitting] = useState(false)
+
+  useEffect(() => {
+    let active = true
+
+    async function checkReviewerSession() {
+      try {
+        const response = await fetch(`${API_BASE}/auth/me`, { credentials: 'include' })
+        if (!response.ok) {
+          if (active) {
+            setReviewer(null)
+            setCsrfToken('')
+          }
+          return
+        }
+
+        const data = await response.json()
+        if (active) {
+          setReviewer(data.reviewer)
+          setCsrfToken(data.csrf_token || '')
+          setAuthError('')
+        }
+      } catch (error) {
+        console.error('Authentication check failed:', error)
+        if (active) setAuthError('Cannot reach the KAVACH authentication service. Check that the backend is running.')
+      } finally {
+        if (active) setAuthLoading(false)
+      }
+    }
+
+    checkReviewerSession()
+    return () => { active = false }
+  }, [])
+
+  async function handleAuthSubmit(event) {
+    event.preventDefault()
+    setAuthSubmitting(true)
+    setAuthError('')
+
+    try {
+      const response = await fetch(`${API_BASE}/auth/${authMode === 'register' ? 'register' : 'login'}`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: authEmail, password: authPassword }),
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data.detail || `Authentication failed with HTTP ${response.status}`)
+      }
+
+      setReviewer(data.reviewer)
+      setCsrfToken(data.csrf_token || '')
+      setAuthPassword('')
+      setAuthError('')
+    } catch (error) {
+      setAuthError(error.message || 'Unable to authenticate.')
+    } finally {
+      setAuthSubmitting(false)
+    }
+  }
+
+  const handleLogout = useCallback(async () => {
+    setLogoutLoading(true)
+    setAuthError('')
+    try {
+      const response = await fetch(`${API_BASE}/auth/logout`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Kavach-CSRF': csrfToken },
+      })
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}))
+        throw new Error(result.detail || `Logout failed with HTTP ${response.status}`)
+      }
+      setReviewer(null)
+      setCsrfToken('')
+      setApprovals([])
+      setOverview(null)
+      setActivity([])
+      setIncidents([])
+    } catch (error) {
+      setAuthError(error.message || 'Unable to log out.')
+    } finally {
+      setLogoutLoading(false)
+    }
+  }, [csrfToken])
+
 
 const verifyAudit = useCallback(async () => {
   setAuditLoading(true)
@@ -190,8 +287,7 @@ const verifyAudit = useCallback(async () => {
       setError('')
     } catch (err) {
       setError(
-        'Cannot connect to the KAVACH Guardrails API. Check that your FastAPI server is running at ' +
-        API_BASE
+        `Unable to load dashboard data from ${API_BASE}. ${err.message || 'Check the backend and reviewer session.'}`
       )
     } finally {
       setLoading(false)
@@ -221,11 +317,12 @@ const verifyAudit = useCallback(async () => {
         `${API_BASE}/api/v1/approvals/${approvalId}/decision`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            decision_actor: 'security-admin',
-            decision,
-          }),
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Kavach-CSRF': csrfToken,
+          },
+          credentials: 'include',
+          body: JSON.stringify({ decision }),
         }
       )
 
@@ -245,26 +342,27 @@ const verifyAudit = useCallback(async () => {
     } finally {
       setApprovalActionId(null)
     }
-  }, [loadApprovals, loadDashboard])
+  }, [loadApprovals, loadDashboard, csrfToken])
 
   useEffect(() => {
+    if (authLoading || !reviewer) return
     loadApprovals()
     const approvalTimer = window.setInterval(loadApprovals, 5000)
     return () => window.clearInterval(approvalTimer)
-  }, [loadApprovals])
+  }, [loadApprovals, authLoading, reviewer])
 
   useEffect(() => {
-  loadDashboard()
-  verifyAudit()
-
-  const timer = window.setInterval(() => loadDashboard(true), 5000)
-
-  return () => window.clearInterval(timer)
-}, [loadDashboard, verifyAudit])
+    if (authLoading || !reviewer) return
+    loadDashboard()
+    verifyAudit()
+    const timer = window.setInterval(() => loadDashboard(true), 5000)
+    return () => window.clearInterval(timer)
+  }, [loadDashboard, verifyAudit, authLoading, reviewer])
 
   useEffect(() => {
+    if (authLoading || !reviewer) return
     loadAuditEvents()
-  }, [loadAuditEvents])
+  }, [loadAuditEvents, authLoading, reviewer])
 
   const summary = overview?.security_activity || {}
   const decisions = summary.decisions || {}
@@ -297,6 +395,84 @@ const verifyAudit = useCallback(async () => {
   const selected = selectedIncident
     ? incidents.find((item) => item.incident_id === selectedIncident) || null
     : null
+
+  if (authLoading) {
+    return (
+      <div className="app-shell" style={{ minHeight: '100vh', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+        <div className="panel" style={{ width: 'min(440px, 100%)', padding: 32, textAlign: 'center' }}>
+          <div className="brand-mark" style={{ margin: '0 auto 18px', width: 52, height: 52 }}><Shield size={26} /></div>
+          <h2 style={{ margin: '0 0 8px' }}>KAVACH Guardrails</h2>
+          <p style={{ color: 'var(--muted)' }}>Checking reviewer session…</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (!reviewer) {
+    return (
+      <div className="app-shell" style={{ minHeight: '100vh', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+        <section className="panel" style={{ width: 'min(460px, 100%)', padding: 36, textAlign: 'center', border: '1px solid var(--border)' }}>
+          <div className="brand-mark" style={{ margin: '0 auto 20px', width: 58, height: 58 }}><Shield size={29} /></div>
+          <div className="eyebrow" style={{ justifyContent: 'center' }}><span className="eyebrow-line" /> SECURE REVIEWER ACCESS</div>
+          <h1 style={{ margin: '14px 0 8px', fontSize: 30 }}>KAVACH<span style={{ color: 'var(--red)' }}>.</span></h1>
+          <p style={{ color: 'var(--muted)', lineHeight: 1.6, marginBottom: 26 }}>
+            {authMode === 'register'
+              ? 'Create a local account with your email address and password.'
+              : 'Sign in with your email address and password.'}
+          </p>
+          {authError && <div className="error-banner" role="alert" style={{ textAlign: 'left', marginBottom: 18 }}>{authError}</div>}
+          <form onSubmit={handleAuthSubmit} style={{ textAlign: 'left' }}>
+            <label htmlFor="auth-email" style={{ display: 'block', color: 'var(--muted)', fontSize: 13, marginBottom: 14 }}>
+              Email address
+              <input
+                id="auth-email"
+                type="email"
+                autoComplete="email"
+                required
+                maxLength={254}
+                value={authEmail}
+                onChange={(event) => setAuthEmail(event.target.value)}
+                style={{ display: 'block', width: '100%', marginTop: 7, padding: 12, border: '1px solid var(--border)', borderRadius: 8, background: '#0b111b', color: 'var(--text)' }}
+              />
+            </label>
+            <label htmlFor="auth-password" style={{ display: 'block', color: 'var(--muted)', fontSize: 13, marginBottom: 18 }}>
+              Password
+              <input
+                id="auth-password"
+                type="password"
+                autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                required
+                minLength={authMode === 'register' ? 12 : undefined}
+                maxLength={128}
+                value={authPassword}
+                onChange={(event) => setAuthPassword(event.target.value)}
+                style={{ display: 'block', width: '100%', marginTop: 7, padding: 12, border: '1px solid var(--border)', borderRadius: 8, background: '#0b111b', color: 'var(--text)' }}
+              />
+            </label>
+            <button type="submit" className="refresh-button" disabled={authSubmitting} style={{ width: '100%', justifyContent: 'center', padding: 12 }}>
+              {authSubmitting ? 'Please wait…' : authMode === 'register' ? 'Create account' : 'Sign in'}
+            </button>
+          </form>
+          <p style={{ color: 'var(--muted)', fontSize: 12, lineHeight: 1.5, marginTop: 18 }}>
+            {authMode === 'register'
+              ? 'Anyone can create an account. Every account can access reviewer data and approve pending actions.'
+              : 'New here? Anyone can create an account and receive reviewer access.'}
+          </p>
+          <button
+            type="button"
+            className="refresh-button"
+            style={{ margin: '8px auto 0' }}
+            onClick={() => {
+              setAuthMode(authMode === 'register' ? 'login' : 'register')
+              setAuthError('')
+            }}
+          >
+            {authMode === 'register' ? 'Already have an account? Sign in' : 'Create a new account'}
+          </button>
+        </section>
+      </div>
+    )
+  }
 
   return (
     <div className="app-shell">
@@ -366,6 +542,10 @@ const verifyAudit = useCallback(async () => {
           </div>
           <div className="topbar-right">
             <div className="live-indicator"><span className="status-dot" /> LIVE MONITORING</div>
+            <span style={{ color: 'var(--muted)', fontSize: 12 }} title={reviewer.email}>{reviewer.name || reviewer.email}</span>
+            <button className="refresh-button" onClick={handleLogout} disabled={logoutLoading}>
+              {logoutLoading ? 'Signing out…' : 'Sign out'}
+            </button>
             <button className={`refresh-button ${refreshing ? 'spinning' : ''}`} onClick={() => loadDashboard(true)} title="Refresh dashboard">
               <RefreshCw size={17} />
               <span>Refresh</span>
@@ -506,7 +686,7 @@ const verifyAudit = useCallback(async () => {
             <div className="approval-footer">
               <span><span className="status-dot" /> LIVE QUEUE</span>
               <span>Auto-refresh: 5 seconds</span>
-              <span>Reviewer: security-admin (demo)</span>
+              <span>Reviewer: {reviewer.email}</span>
             </div>
           </section>
 

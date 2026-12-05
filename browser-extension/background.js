@@ -1,4 +1,57 @@
 ﻿const KAVACH_API = "http://127.0.0.1:8000/api/v1/browser/inspect";
+// ---------------------------------------------------------
+// KAVACH DASHBOARD SECURITY EVENT TRACKER
+// ---------------------------------------------------------
+
+function recordSecurityEvent(type, decision, description, riskLevel) {
+    chrome.storage.local.get(
+        {
+            totalScans: 0,
+            threatsBlocked: 0,
+            pdfScans: 0,
+            allowedScans: 0,
+            events: []
+        },
+        (stats) => {
+            const normalizedDecision = String(decision || "UNKNOWN").toUpperCase();
+
+            stats.totalScans = (stats.totalScans || 0) + 1;
+
+            if (type === "PDF inspection") {
+                stats.pdfScans = (stats.pdfScans || 0) + 1;
+            }
+
+            if (normalizedDecision === "ALLOW") {
+                stats.allowedScans = (stats.allowedScans || 0) + 1;
+            }
+
+            if (normalizedDecision === "BLOCK") {
+                stats.threatsBlocked = (stats.threatsBlocked || 0) + 1;
+            }
+
+            const event = {
+                type,
+                decision: normalizedDecision,
+                description: description || "Inspection completed",
+                riskLevel: riskLevel || "UNKNOWN",
+                timestamp: Date.now()
+            };
+
+            const events = Array.isArray(stats.events) ? stats.events : [];
+            events.unshift(event);
+            stats.events = events.slice(0, 20);
+
+            chrome.storage.local.set({
+                totalScans: stats.totalScans,
+                threatsBlocked: stats.threatsBlocked,
+                pdfScans: stats.pdfScans,
+                allowedScans: stats.allowedScans,
+                events: stats.events
+            });
+        }
+    );
+}
+
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message?.type !== "KAVACH_INSPECT") {
@@ -40,12 +93,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             throw new Error(`Backend returned HTTP ${response.status}`);
         }
 
+        const decision = String(
+            data.decision || data.verdict || data.status || "UNKNOWN"
+        ).toUpperCase();
+
+        recordSecurityEvent(
+            "Text inspection",
+            decision,
+            "Browser content inspection",
+            data.risk_level || data.riskLevel
+        );
+
         sendResponse({
             success: true,
             result: data
         });
     })
     .catch(error => {
+        recordSecurityEvent(
+            "Text inspection",
+            "ERROR",
+            error.message,
+            "UNKNOWN"
+        );
+
         sendResponse({
             success: false,
             error: error.message
@@ -116,6 +187,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 );
             }
 
+            const decision = String(
+                result.decision || result.verdict || result.status || "UNKNOWN"
+            ).toUpperCase();
+
+            recordSecurityEvent(
+                "PDF inspection",
+                decision,
+                message.filename || "PDF inspection completed",
+                result.risk_level || result.riskLevel
+            );
+
             sendResponse({
                 success: true,
                 result
@@ -123,6 +205,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         } catch (error) {
             console.error("[KAVACH] PDF inspection failed:", error);
+
+            recordSecurityEvent(
+                "PDF inspection",
+                "ERROR",
+                error.message,
+                "UNKNOWN"
+            );
 
             sendResponse({
                 success: false,
@@ -135,3 +224,4 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 console.log("[KAVACH] PDF inspection handler initialized.");
+

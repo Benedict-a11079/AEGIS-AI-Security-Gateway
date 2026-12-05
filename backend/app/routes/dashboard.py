@@ -1,5 +1,6 @@
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+from app.security.local_auth import require_reviewer
 
 from app.database import get_connection
 from app.security.shadow_trace import (
@@ -10,6 +11,7 @@ from app.security.shadow_trace import (
 router = APIRouter(
     prefix="/api/v1/dashboard",
     tags=["security dashboard"],
+    dependencies=[Depends(require_reviewer)],
 )
 
 

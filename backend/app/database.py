@@ -22,6 +22,11 @@ def initialize_database() -> None:
             role TEXT NOT NULL CHECK(role IN ('admin','developer','analyst','viewer')),
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS reviewer_accounts (
+            email TEXT PRIMARY KEY,
+            password_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS audit_events (
             id TEXT PRIMARY KEY,
             event_type TEXT NOT NULL,

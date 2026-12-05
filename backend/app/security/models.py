@@ -35,12 +35,11 @@ class ToolCallResponse(BaseModel):
 
 
 class ApprovalDecisionRequest(BaseModel):
-    decision_actor: str = Field(min_length=1, max_length=200)
     decision: str = Field(pattern="^(APPROVED|REJECTED)$")
 
 
 class ApprovalExecutionRequest(BaseModel):
-    actor: str = Field(min_length=1, max_length=200)
+    pass
 
 
 class BrowserInspectRequest(BaseModel):

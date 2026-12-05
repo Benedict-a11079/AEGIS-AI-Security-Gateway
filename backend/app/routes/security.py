@@ -1,4 +1,6 @@
-from fastapi import APIRouter, HTTPException, Query, UploadFile, File
+from fastapi import APIRouter, HTTPException, Query, UploadFile, File, Depends, Request
+from app.security.service_auth import require_mcp_service
+from app.security.local_auth import require_reviewer, require_csrf
 
 from app.security.models import (
     TaskCreate,
@@ -37,6 +39,15 @@ from app.security.approval_manager import (
 )
 
 router = APIRouter(prefix="/api/v1", tags=["security gateway"])
+
+GMAIL_WRITE_ACTIONS = {
+    "send_email",
+    "reply_email",
+    "archive_email",
+    "modify_email_labels",
+    "trash_email",
+}
+
 
 
 # ---------------------------------------------------------
@@ -182,15 +193,18 @@ def record_security_activity(
 # ---------------------------------------------------------
 
 @router.post("/tasks")
-def create_authorized_task(request: TaskCreate):
+def create_authorized_task(
+    request: TaskCreate,
+    service_actor: str = Depends(require_mcp_service),
+):
 
     task = create_task(
         request.description,
         request.allowed_tools,
         request.allowed_resources,
         request.allowed_recipients,
-        request.actor,
-        request.role,
+        service_actor,
+        "developer",
     )
 
     return {
@@ -209,7 +223,10 @@ def create_authorized_task(request: TaskCreate):
 # ---------------------------------------------------------
 
 @router.post("/tool-calls", response_model=ToolCallResponse)
-def intercept_tool_call(request: ToolCallRequest):
+def intercept_tool_call(
+    request: ToolCallRequest,
+    service_actor: str = Depends(require_mcp_service),
+):
 
     task = get_task(request.task_id)
 
@@ -221,8 +238,8 @@ def intercept_tool_call(request: ToolCallRequest):
 
     decision, reason, risk_level = inspect_action(
         task=task,
-        actor=request.actor,
-        role=request.role,
+        actor=service_actor,
+        role=task.role,
         tool_name=request.tool_name,
         arguments=request.arguments,
         source_content=request.source_content,
@@ -234,11 +251,11 @@ def intercept_tool_call(request: ToolCallRequest):
     event_type = "tool_call"
 
     # Sensitive actions must wait for human approval.
-    if decision == "ALLOW" and request.tool_name == "send_email":
+    if decision == "ALLOW" and request.tool_name in GMAIL_WRITE_ACTIONS:
 
         try:
             approval = request_approval(
-                actor=request.actor,
+                actor=service_actor,
                 task_id=request.task_id,
                 tool_name=request.tool_name,
                 arguments=request.arguments,
@@ -278,7 +295,7 @@ def intercept_tool_call(request: ToolCallRequest):
         event_type = "privilege_escalation"
 
     event_id = record_security_activity(
-        actor=request.actor,
+        actor=service_actor,
         task_id=request.task_id,
         tool_name=request.tool_name,
         decision=decision,
@@ -303,96 +320,63 @@ def intercept_tool_call(request: ToolCallRequest):
 
 @router.get("/approvals")
 def list_approval_requests(
-    status: str | None = Query(default="PENDING")
+    status: str | None = Query(default="PENDING"),
+    reviewer: dict = Depends(require_reviewer),
 ):
     try:
         approvals = list_approvals(status=status)
-        return {
-            "total": len(approvals),
-            "approvals": approvals
-        }
+        return {"total": len(approvals), "approvals": approvals}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-# ---------------------------------------------------------# VIEW AN APPROVAL REQUEST
-# ---------------------------------------------------------
-
 @router.get("/approvals/{approval_id}")
 def view_approval(
     approval_id: str,
-    actor: str = Query(min_length=1),
+    reviewer: dict = Depends(require_reviewer),
 ):
-
     approval = get_approval(approval_id)
 
     if approval is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Approval request not found.",
-        )
-
-    if approval["actor"] != actor:
-        raise HTTPException(
-            status_code=403,
-            detail="Only the requesting actor can view this approval.",
-        )
+        raise HTTPException(status_code=404, detail="Approval request not found.")
 
     return approval
 
-
-# ---------------------------------------------------------
-# APPROVE OR REJECT
-# ---------------------------------------------------------
 
 @router.post("/approvals/{approval_id}/decision")
 def submit_approval_decision(
     approval_id: str,
     request: ApprovalDecisionRequest,
+    http_request: Request,
+    reviewer: dict = Depends(require_reviewer),
 ):
+    require_csrf(http_request, reviewer)
 
     approval = get_approval(approval_id)
-
     if approval is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Approval request not found.",
-        )
+        raise HTTPException(status_code=404, detail="Approval request not found.")
+
+    reviewer_email = reviewer["email"].strip().lower()
 
     outcome = decide_approval(
         approval_id=approval_id,
-        decision_actor=request.decision_actor,
+        decision_actor=reviewer_email,
         decision=request.decision,
     )
 
     status = outcome["status"]
 
     if status == "DENIED":
-        raise HTTPException(
-            status_code=403,
-            detail=outcome.get("message", "Approval denied."),
-        )
-
+        raise HTTPException(status_code=403, detail=outcome.get("message", "Approval denied."))
     if status == "EXPIRED":
-        raise HTTPException(
-            status_code=410,
-            detail="Approval request has expired.",
-        )
-
+        raise HTTPException(status_code=410, detail="Approval request has expired.")
     if status == "NOT_FOUND":
-        raise HTTPException(
-            status_code=404,
-            detail="Approval request not found.",
-        )
-
+        raise HTTPException(status_code=404, detail="Approval request not found.")
     if status != request.decision:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Approval cannot be changed. Current status: {status}.",
-        )
+        raise HTTPException(status_code=409, detail=f"Approval cannot be changed. Current status: {status}.")
 
     record_security_activity(
-        actor=request.decision_actor,
+        actor=reviewer_email,
         task_id=approval["task_id"],
         tool_name=approval["tool_name"],
         decision=status,
@@ -404,56 +388,32 @@ def submit_approval_decision(
     return outcome
 
 
-# ---------------------------------------------------------
-# EXECUTE AN APPROVED ACTION
-# ---------------------------------------------------------
-
 @router.post("/approvals/{approval_id}/execute")
 def execute_approved_action(
     approval_id: str,
-    request: ApprovalExecutionRequest,
+    service_actor: str = Depends(require_mcp_service),
 ):
-
     approval = get_approval(approval_id)
 
     if approval is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Approval request not found.",
-        )
+        raise HTTPException(status_code=404, detail="Approval request not found.")
 
-    # Only the original requester can execute their action.
-    if approval["actor"] != request.actor:
-        raise HTTPException(
-            status_code=403,
-            detail="Actor does not own this approval request.",
-        )
+    if approval["actor"] != service_actor:
+        raise HTTPException(status_code=403, detail="Service does not own this approval request.")
 
-    # This initial integration supports email approvals only.
-    if approval["tool_name"] != "send_email":
-        raise HTTPException(
-            status_code=403,
-            detail="This approval type is not supported for execution.",
-        )
+    if approval["tool_name"] not in GMAIL_WRITE_ACTIONS:
+        raise HTTPException(status_code=403, detail="This approval type is not supported for execution.")
 
     if approval["status"] != "APPROVED":
-        raise HTTPException(
-            status_code=409,
-            detail=f"Approval is not ready for execution: {approval['status']}.",
-        )
+        raise HTTPException(status_code=409, detail=f"Approval is not ready for execution: {approval['status']}.")
 
     task = get_task(approval["task_id"])
-
     if task is None:
-        raise HTTPException(
-            status_code=404,
-            detail="The original task no longer exists.",
-        )
+        raise HTTPException(status_code=404, detail="The original task no longer exists.")
 
-    # Revalidate against the current task contract and security policies.
     decision, reason, risk_level = inspect_action(
         task=task,
-        actor=request.actor,
+        actor=service_actor,
         role=task.role,
         tool_name=approval["tool_name"],
         arguments=approval["arguments"],
@@ -462,7 +422,7 @@ def execute_approved_action(
 
     if decision != "ALLOW":
         record_security_activity(
-            actor=request.actor,
+            actor=service_actor,
             task_id=approval["task_id"],
             tool_name=approval["tool_name"],
             decision="BLOCK",
@@ -470,37 +430,24 @@ def execute_approved_action(
             risk_level="HIGH",
             event_type="tool_call",
         )
+        raise HTTPException(status_code=403, detail=f"Execution blocked during revalidation: {reason}")
 
-        raise HTTPException(
-            status_code=403,
-            detail=f"Execution blocked during revalidation: {reason}",
-        )
-
-    # Consume approval atomically before execution.
-    # This prevents the same approval being reused.
     consumed, consume_reason = consume_approval(
         approval_id=approval_id,
-        actor=request.actor,
+        actor=service_actor,
         task_id=approval["task_id"],
         tool_name=approval["tool_name"],
         arguments=approval["arguments"],
     )
 
     if not consumed:
-        raise HTTPException(
-            status_code=409,
-            detail=consume_reason,
-        )
+        raise HTTPException(status_code=409, detail=consume_reason)
 
     try:
-        result = execute_tool(
-            approval["tool_name"],
-            approval["arguments"],
-        )
-
+        result = execute_tool(approval["tool_name"], approval["arguments"])
     except (ValueError, KeyError) as exc:
         record_security_activity(
-            actor=request.actor,
+            actor=service_actor,
             task_id=approval["task_id"],
             tool_name=approval["tool_name"],
             decision="BLOCK",
@@ -508,14 +455,24 @@ def execute_approved_action(
             risk_level="HIGH",
             event_type="tool_call",
         )
-
+        raise HTTPException(status_code=400, detail=f"Execution adapter rejected the request: {exc}") from exc
+    except Exception as exc:
+        record_security_activity(
+            actor=service_actor,
+            task_id=approval["task_id"],
+            tool_name=approval["tool_name"],
+            decision="BLOCK",
+            reason="Approved Gmail action failed due to an external service error.",
+            risk_level="HIGH",
+            event_type="tool_call",
+        )
         raise HTTPException(
-            status_code=400,
-            detail=f"Execution adapter rejected the request: {exc}",
+            status_code=502,
+            detail="Gmail action failed. The approval was consumed; submit a new request after checking Gmail."
         ) from exc
 
     event_id = record_security_activity(
-        actor=request.actor,
+        actor=service_actor,
         task_id=approval["task_id"],
         tool_name=approval["tool_name"],
         decision="ALLOW",
@@ -534,11 +491,10 @@ def execute_approved_action(
     }
 
 
-# ---------------------------------------------------------
 # EXISTING MONITORING ENDPOINTS
 # ---------------------------------------------------------
 
-@router.get("/traces")
+@router.get("/traces", dependencies=[Depends(require_reviewer)])
 def list_runtime_traces(
     task_id: str | None = None,
     actor: str | None = None,
@@ -553,12 +509,12 @@ def list_runtime_traces(
     }
 
 
-@router.get("/trace-summary")
+@router.get("/trace-summary", dependencies=[Depends(require_reviewer)])
 def runtime_trace_summary():
     return get_trace_summary()
 
 
-@router.get("/incidents")
+@router.get("/incidents", dependencies=[Depends(require_reviewer)])
 def list_security_incidents():
     return {
         "total_incidents": len(get_attack_incidents()),
@@ -566,7 +522,7 @@ def list_security_incidents():
     }
 
 
-@router.get("/outbox")
+@router.get("/outbox", dependencies=[Depends(require_reviewer)])
 def get_demo_outbox():
     from app.execution.tool_gateway import DEMO_OUTBOX
 
@@ -576,12 +532,12 @@ def get_demo_outbox():
     }
 
 
-@router.get("/audit/verify")
+@router.get("/audit/verify", dependencies=[Depends(require_reviewer)])
 def verify_audit_integrity():
     return verify_audit_chain()
 
 
-@router.get("/audit/events")
+@router.get("/audit/events", dependencies=[Depends(require_reviewer)])
 def list_audit_events(
     search: str | None = None,
     decision: str | None = None,

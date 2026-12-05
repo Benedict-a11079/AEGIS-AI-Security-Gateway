@@ -15,3 +15,7 @@ build/
 .DS_Store
 
 *.bak
+
+# KAVACH Gmail OAuth credentials and tokens
+/backend/secrets/
+

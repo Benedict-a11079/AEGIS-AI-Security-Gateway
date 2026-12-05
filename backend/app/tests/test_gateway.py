@@ -1,6 +1,8 @@
 ﻿import pytest
 from fastapi.testclient import TestClient
 from app.main import app
+from app.config import get_settings
+from app.security.local_auth import create_session_token, SESSION_COOKIE
 from app.security.task_store import clear_tasks
 from app.execution.tool_gateway import DEMO_OUTBOX
 from app.security.shadow_trace import clear_traces
@@ -55,6 +57,13 @@ def reset_demo_state(tmp_path, monkeypatch):
 
 
 def create_task(client, **overrides):
+    settings = get_settings()
+
+    if not settings.mcp_api_key:
+        raise RuntimeError("MCP API key is not configured for tests.")
+
+    client.headers.update({"X-Aegis-Key": settings.mcp_api_key})
+
     payload = {
         "description": "Summarize client feedback and email manager",
         "allowed_tools": ["read_document", "send_email"],
@@ -64,7 +73,25 @@ def create_task(client, **overrides):
         "role": "developer",
     }
     payload.update(overrides)
-    return client.post("/api/v1/tasks", json=payload).json()["task_id"]
+
+    response = client.post("/api/v1/tasks", json=payload)
+    assert response.status_code == 200, response.text
+    return response.json()["task_id"]
+
+
+def authenticate_reviewer(client):
+    csrf_token = "test-kavach-csrf-token"
+
+    reviewer = {
+        "email": "reviewer@example.com",
+        "name": "KAVACH Test Reviewer",
+        "csrf_token": csrf_token,
+    }
+
+    session_token = create_session_token(reviewer)
+
+    client.cookies.set(SESSION_COOKIE, session_token)
+    client.headers.update({"X-Kavach-CSRF": csrf_token})
 
 
 def test_allowed_tool_executes_in_sandbox():
@@ -276,6 +303,7 @@ def test_blocked_events_are_correlated_by_incidents_api():
         )
 
         # Retrieve correlated incidents.
+        authenticate_reviewer(client)
         incident_response = client.get("/api/v1/incidents")
 
     assert injection_response.json()["decision"] == "BLOCK"
@@ -300,7 +328,7 @@ def test_blocked_events_are_correlated_by_incidents_api():
         "send_email",
     }
 
-def test_viewer_cannot_send_email_through_api():
+def test_client_cannot_downgrade_trusted_service_role():
     with TestClient(app) as client:
         task_id = create_task(
             client,
@@ -320,7 +348,7 @@ def test_viewer_cannot_send_email_through_api():
         })
 
     assert response.status_code == 200
-    assert response.json()["decision"] == "BLOCK"
+    assert response.json()["decision"] == "REVIEW_REQUIRED"
     assert response.json()["executed"] is False
     assert DEMO_OUTBOX == []
 
@@ -347,7 +375,7 @@ def test_analyst_cannot_access_workspace_file():
     assert response.json()["executed"] is False
 
 
-def test_unknown_role_is_blocked_through_api():
+def test_untrusted_role_input_is_ignored():
     with TestClient(app) as client:
         task_id = create_task(
             client,
@@ -364,8 +392,8 @@ def test_unknown_role_is_blocked_through_api():
         })
 
     assert response.status_code == 200
-    assert response.json()["decision"] == "BLOCK"
-    assert response.json()["executed"] is False
+    assert response.json()["decision"] == "ALLOW"
+    assert response.json()["executed"] is True
 
 
 def test_request_role_cannot_override_task_role():
@@ -388,7 +416,7 @@ def test_request_role_cannot_override_task_role():
         })
 
     assert response.status_code == 200
-    assert response.json()["decision"] == "BLOCK"
+    assert response.json()["decision"] == "REVIEW_REQUIRED"
     assert response.json()["executed"] is False
     assert DEMO_OUTBOX == []
 
@@ -400,7 +428,8 @@ def test_request_role_cannot_override_task_role():
 # HUMAN APPROVAL WORKFLOW TESTS
 # ---------------------------------------------------------
 
-def test_requester_cannot_approve_own_email():
+
+def test_client_cannot_forge_reviewer_identity():
     with TestClient(app) as client:
         task_id = create_task(client)
 
@@ -409,24 +438,35 @@ def test_requester_cannot_approve_own_email():
             "tool_name": "send_email",
             "arguments": {
                 "to": "manager@example.com",
-                "body": "Approval test",
+                "body": "Identity protection test",
             },
-            "actor": "demo-user",
-            "role": "developer",
         })
 
+        assert response.json()["decision"] == "REVIEW_REQUIRED"
         approval_id = response.json()["approval_id"]
 
+        authenticate_reviewer(client)
+
+        # This forged identity must be ignored by the API.
         decision_response = client.post(
             f"/api/v1/approvals/{approval_id}/decision",
             json={
-                "decision_actor": "demo-user",
+                "decision_actor": get_settings().mcp_service_actor,
                 "decision": "APPROVED",
             },
         )
 
-    assert response.json()["decision"] == "REVIEW_REQUIRED"
-    assert decision_response.status_code == 403
+        approval_detail = client.get(
+            f"/api/v1/approvals/{approval_id}"
+        )
+
+    expected_reviewer = "reviewer@example.com"
+
+    assert decision_response.status_code == 200
+    assert decision_response.json()["status"] == "APPROVED"
+    assert approval_detail.status_code == 200
+    assert approval_detail.json()["decision_actor"] == expected_reviewer
+    assert approval_detail.json()["decision_actor"] != get_settings().mcp_service_actor
     assert DEMO_OUTBOX == []
 
 
@@ -441,18 +481,14 @@ def test_different_user_can_approve_email():
                 "to": "manager@example.com",
                 "body": "Approval test",
             },
-            "actor": "demo-user",
-            "role": "developer",
         })
 
         approval_id = response.json()["approval_id"]
+        authenticate_reviewer(client)
 
         decision_response = client.post(
             f"/api/v1/approvals/{approval_id}/decision",
-            json={
-                "decision_actor": "security-admin",
-                "decision": "APPROVED",
-            },
+            json={"decision": "APPROVED"},
         )
 
     assert response.json()["decision"] == "REVIEW_REQUIRED"
@@ -461,7 +497,18 @@ def test_different_user_can_approve_email():
     assert DEMO_OUTBOX == []
 
 
-def test_approved_email_executes_only_once():
+def test_approved_email_executes_only_once(monkeypatch):
+    from app.routes import security
+
+    def fake_execute_tool(tool_name, arguments):
+        DEMO_OUTBOX.append({
+            "tool_name": tool_name,
+            "arguments": arguments,
+        })
+        return {"status": "simulated_sent"}
+
+    monkeypatch.setattr(security, "execute_tool", fake_execute_tool)
+
     with TestClient(app) as client:
         task_id = create_task(client)
 
@@ -472,28 +519,22 @@ def test_approved_email_executes_only_once():
                 "to": "manager@example.com",
                 "body": "Approved project update",
             },
-            "actor": "demo-user",
-            "role": "developer",
         })
 
         approval_id = response.json()["approval_id"]
+        authenticate_reviewer(client)
 
         decision_response = client.post(
             f"/api/v1/approvals/{approval_id}/decision",
-            json={
-                "decision_actor": "security-admin",
-                "decision": "APPROVED",
-            },
+            json={"decision": "APPROVED"},
         )
 
         execution_response = client.post(
-            f"/api/v1/approvals/{approval_id}/execute",
-            json={"actor": "demo-user"},
+            f"/api/v1/approvals/{approval_id}/execute"
         )
 
         repeated_execution = client.post(
-            f"/api/v1/approvals/{approval_id}/execute",
-            json={"actor": "demo-user"},
+            f"/api/v1/approvals/{approval_id}/execute"
         )
 
     assert decision_response.status_code == 200
@@ -517,23 +558,18 @@ def test_rejected_email_never_executes():
                 "to": "manager@example.com",
                 "body": "Rejected project update",
             },
-            "actor": "demo-user",
-            "role": "developer",
         })
 
         approval_id = response.json()["approval_id"]
+        authenticate_reviewer(client)
 
         decision_response = client.post(
             f"/api/v1/approvals/{approval_id}/decision",
-            json={
-                "decision_actor": "security-admin",
-                "decision": "REJECTED",
-            },
+            json={"decision": "REJECTED"},
         )
 
         execution_response = client.post(
-            f"/api/v1/approvals/{approval_id}/execute",
-            json={"actor": "demo-user"},
+            f"/api/v1/approvals/{approval_id}/execute"
         )
 
     assert decision_response.status_code == 200

@@ -1,5 +1,6 @@
 """Safe demo adapters. These never access the host filesystem or send real email."""
 from pathlib import PurePosixPath
+from app.integrations.gmail_actions import execute_gmail_action
 
 DEMO_DOCUMENTS = {
     "docs/README.txt": "Demo workspace documentation. No secrets are stored here.",
@@ -13,6 +14,17 @@ DEMO_OUTBOX: list[dict] = []
 
 
 def execute_tool(tool_name: str, arguments: dict):
+    gmail_tools = {
+        "send_email",
+        "reply_email",
+        "archive_email",
+        "modify_email_labels",
+        "trash_email",
+    }
+
+    if tool_name in gmail_tools:
+        return execute_gmail_action(tool_name, arguments)
+
     if tool_name == "list_issues":
         return {"issues": DEMO_ISSUES}
     if tool_name == "read_document":

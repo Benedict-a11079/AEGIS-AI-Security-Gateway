@@ -6,6 +6,7 @@ from app.config import get_settings
 from app.database import initialize_database
 from app.routes.security import router as security_router
 from app.routes.dashboard import router as dashboard_router
+from app.routes.auth import router as auth_router
 settings = get_settings()
 
 
@@ -25,14 +26,15 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "Authorization", "X-Aegis-Key"],
+    allow_headers=["Content-Type", "Authorization", "X-Aegis-Key", "X-Kavach-CSRF"],
 )
 
 
 app.include_router(security_router)
 app.include_router(dashboard_router)
+app.include_router(auth_router)
 
 
 @app.get("/", tags=["system"])

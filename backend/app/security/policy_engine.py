@@ -60,14 +60,64 @@ def evaluate_tool_call(
                 "Sensitive or traversal file path is prohibited."
             )
 
-    # 3. Validate email recipient authorization.
-    if tool_name == "send_email":
-        recipient = str(arguments.get("to", "")).lower()
+    # 3. Validate Gmail action arguments.
+    gmail_tools = {
+        "send_email",
+        "reply_email",
+        "archive_email",
+        "modify_email_labels",
+        "trash_email",
+    }
 
-        if not recipient or recipient not in task.allowed_recipients:
-            return "BLOCK", (
-                "Email recipient is not explicitly authorized for this task."
-            )
+    if tool_name in gmail_tools:
+        message_id = str(arguments.get("message_id", "")).strip()
+
+        if tool_name in {"reply_email", "archive_email", "modify_email_labels", "trash_email"}:
+            if not message_id or len(message_id) > 256:
+                return "BLOCK", "A valid Gmail message ID is required."
+
+        if tool_name in {"send_email", "reply_email"}:
+            recipient = str(arguments.get("to", "")).strip().lower()
+            subject = str(arguments.get("subject", ""))
+            body = str(arguments.get("body", ""))
+
+            if not recipient or recipient not in {
+                str(item).strip().lower() for item in task.allowed_recipients
+            }:
+                return "BLOCK", (
+                    "Email recipient is not explicitly authorized for this task."
+                )
+
+            if len(recipient) > 254 or "@" not in recipient:
+                return "BLOCK", "Invalid email recipient."
+
+            if not body.strip() or len(body) > 50000:
+                return "BLOCK", "Email body is empty or exceeds the size limit."
+
+            if len(subject) > 998:
+                return "BLOCK", "Email subject exceeds the size limit."
+
+        if tool_name == "modify_email_labels":
+            add_labels = arguments.get("add_labels", [])
+            remove_labels = arguments.get("remove_labels", [])
+
+            if not isinstance(add_labels, list) or not isinstance(remove_labels, list):
+                return "BLOCK", "Labels must be supplied as lists."
+
+            if len(add_labels) + len(remove_labels) > 20:
+                return "BLOCK", "Too many label changes requested."
+
+            if any(
+                not isinstance(label, str)
+                or not label.strip()
+                or len(label) > 255
+                for label in add_labels + remove_labels
+            ):
+                return "BLOCK", "Invalid Gmail label identifier."
+
+            protected = {"INBOX", "SENT", "DRAFT", "TRASH", "SPAM"}
+            if protected.intersection(remove_labels):
+                return "BLOCK", "Protected system labels cannot be removed through this action."
 
     return "ALLOW", (
         "Tool call is within the task scope and RBAC permissions."
